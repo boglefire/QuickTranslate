@@ -12,7 +12,7 @@ Windows 백그라운드에서 실행되며, 클립보드의 텍스트나 이미�
 [최신 Windows EXE 다운로드](https://github.com/yoonch9009/QuickTranslate/releases/latest)
 
 별도 Python 설치 없이 릴리즈의 `QuickTranslate.exe`를 실행하면 됩니다. 현재 릴리즈는
-`v1.9.1`이며, Windows 64비트용 단일 실행 파일입니다.
+`v1.10.0`이며, Windows 64비트용 단일 실행 파일입니다.
 
 ## 번역 상태와 동시 실행
 
@@ -49,8 +49,13 @@ Codex 서버가 모델 전환 이벤트를 보내는 경우에도 해당 모델�
 
 | 용도 | 기본 모델 | 제공자 |
 | --- | --- | --- |
-| 기본 번역 | `openrouter/z-ai/glm-5.3-flash` | OpenRouter |
-| 폴백 번역 | `deepseek/deepseek-v4-flash-vision-exp` | DeepSeek |
+| 기본 번역 | `openrouter/deepseek/deepseek-v4.1-flash-1017` | OpenRouter |
+| 폴백 번역 | `openrouter/tencent/hy4-flash` | OpenRouter |
+
+기본 구성은 OpenRouter 키 하나로 동작합니다. 설정 화면의 모델 목록은 2026-12-12 기준
+OpenRouter·DeepSeek·Codex의 현행 모델이며, 목록에 없는 모델 ID도 직접 입력할 수 있습니다.
+제공자가 폐기한 모델(`deepseek/deepseek-v4-flash-vision-exp`, `deepseek/deepseek-v4-flash`,
+`openrouter/tencent/hy3-preview` 등)은 실행 시 후속 모델로 자동 변경됩니다.
 
 모델 ID 앞에 다음 접두사를 붙여 제공자를 선택합니다.
 
@@ -58,7 +63,7 @@ Codex 서버가 모델 전환 이벤트를 보내는 경우에도 해당 모델�
 - `deepseek/<모델 ID>`: DeepSeek API 직접 호출
 - `codex/<모델 ID>`: 설치된 Codex의 ChatGPT 로그인 사용
 
-예: `openrouter/qwen/qwen3.8-flash`, `codex/gpt-5.6-luna`
+예: `openrouter/qwen/qwen3.8-flash`, `deepseek/deepseek-flash`, `codex/gpt-6-luna`
 
 ## 주요 기능
 
@@ -72,6 +77,7 @@ Codex 서버가 모델 전환 이벤트를 보내는 경우에도 해당 모델�
 - OpenRouter 모델 메타데이터 기반 reasoning 및 지원 파라미터 자동 판단
 - 기본·폴백 모델명과 모든 파라미터를 한 번에 교환
 - 모델 설정 조합을 프리셋으로 저장·불러오기·삭제
+- OpenRouter 모델을 가격·context·latency·throughput과 함께 보고 고르는 모델 선택 창
 - 결과 길이에 맞춘 팝업 자동 크기 조절과 사용자 크기 보존
 - 스트리밍 중 사용자가 옮긴 스크롤 위치 보존
 - 팝업 이동, 수동 크기 조절, 복사 및 닫기
@@ -111,9 +117,19 @@ Codex 서버가 모델 전환 이벤트를 보내는 경우에도 해당 모델�
 `presence_penalty=1.5`를 적용합니다. 지원 여부를 확인할 수 없는 선택 파라미터는 보내지
 않습니다.
 
-`codex/gpt-5.6-luna`는 별도 OpenAI API 키 대신 설치된 Codex의 ChatGPT 로그인 상태를
+`codex/gpt-6-luna` 같은 `codex/` 모델은 별도 OpenAI API 키 대신 설치된 Codex의 ChatGPT 로그인 상태를
 사용합니다. 자동 reasoning은 `max`이며 `temperature`와 `top_p`는 Codex app-server
 요청에 보내지 않습니다.
+
+### 모델 선택 창
+
+설정의 기본·폴백 모델 옆 `목록에서 선택…`을 누르면 OpenRouter 전체 모델을 표로 보여 줍니다.
+검색, 열 정렬, `무료만`·`이미지 입력` 필터를 쓸 수 있고, 더블클릭이나 `선택`으로 해당 칸에
+`openrouter/<모델 ID>`가 들어갑니다. 가격은 1M 토큰당 USD입니다. Latency(첫 토큰까지 ms)와
+Throughput(초당 토큰)은 OpenRouter가 API Key로 인증된 요청에만 주는 최근 30분 p50 값이며,
+정상 상태인 제공자 중 가장 좋은 값입니다. 실제 요청은 OpenRouter의 기본 라우팅에 따라 더
+느린 제공자로 갈 수 있습니다. 속도는 선택한 모델과 `보이는 모델 속도 조회`로 고른 최대
+40개 모델만 조회하고 10분간 재사용합니다.
 
 ## 소스에서 실행
 
@@ -153,8 +169,17 @@ Qt DLL은 사용하지 않습니다.
 %APPDATA%\QuickTranslate\
 ```
 
-OpenRouter와 DeepSeek 직접 호출에는 해당 API 키가 필요합니다. API 키는 사용자 설정
-파일에만 저장되므로 설정 파일과 로그를 외부에 공유하지 않는 것을 권장합니다.
+OpenRouter와 DeepSeek 직접 호출에는 해당 API 키가 필요합니다. 1.10.0부터 API 키는
+`settings.json`이 아니라 Windows 자격 증명 관리자에 `QuickTranslate/openrouter_api_key`,
+`QuickTranslate/deepseek_api_key` 이름으로 저장되며, Windows가 현재 사용자 로그인으로
+암호화합니다. 이전 버전의 `settings.json`에 있던 키는 첫 실행 때 자동으로 옮겨지고 파일에서
+지워집니다. 자격 증명 관리자를 쓸 수 없는 환경에서는 키를 잃지 않도록 기존처럼 설정 파일에
+남깁니다.
+
+자격 증명 관리자는 설정 파일 복사·백업·공유로 키가 새는 것을 막지만, 같은 Windows 사용자로
+실행되는 악성 프로그램까지 막지는 못합니다. 제공자 화면에서 키별 사용 한도를 함께 설정하는
+것을 권장합니다. 키는 PC마다 따로 저장되므로 여러 PC에서 쓰려면 각 PC의 설정 화면에서
+입력합니다.
 
 ## 참고
 

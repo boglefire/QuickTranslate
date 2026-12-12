@@ -1,6 +1,6 @@
 [project]
 name = "quicktranslate"
-version = "1.9.1"
+version = "1.10.0"
 description = "Lightweight Windows tray translator using OpenRouter, DeepSeek, and Codex"
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
@@ -31,10 +31,12 @@ files = [
     "src/quicktranslate/codex_client.py",
     "src/quicktranslate/hotkey.py",
     "src/quicktranslate/image_input.py",
+    "src/quicktranslate/model_browser.py",
     "src/quicktranslate/model_catalog.py",
     "src/quicktranslate/model_profiles.py",
     "src/quicktranslate/popup.py",
     "src/quicktranslate/resources_rc.py",
+    "src/quicktranslate/secret_store.py",
     "src/quicktranslate/settings.py",
     "src/quicktranslate/settings_dialog.py",
     "src/quicktranslate/translator.py",

@@ -116,7 +116,7 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual(payload["max_tokens"], 8192)
 
     def test_prepare_request_builds_deepseek_vision_message(self) -> None:
-        settings = AppSettings()
+        settings = AppSettings(fallback_model="deepseek/deepseek-flash")
         image_data_url = "data:image/jpeg;base64,YWJj"
 
         payload = prepare_request(
@@ -126,7 +126,7 @@ class TranslatorTests(unittest.TestCase):
             image_data_url,
         )
 
-        self.assertEqual(payload["model"], "deepseek-v4-flash-vision-exp")
+        self.assertEqual(payload["model"], "deepseek-flash")
         self.assertEqual(
             payload["messages"][1]["content"][1]["image_url"]["url"],
             image_data_url,

@@ -23,6 +23,15 @@ class ModelProfileTests(unittest.TestCase):
         self.assertEqual(thinking.values["top_p"], 0.95)
         self.assertEqual(thinking.values["presence_penalty"], 0.0)
 
+    def test_deepseek_flash_family_uses_translation_temperature(self) -> None:
+        for model in (
+            "deepseek/deepseek-flash",
+            "openrouter/deepseek/deepseek-v4.1-flash-1017",
+            "openrouter/deepseek/deepseek-v4.1-flash-1017:batch",
+        ):
+            profile = recommended_parameters_for(model, None)
+            self.assertEqual(profile.values, {"temperature": 1.3}, model)
+
     def test_unknown_model_has_no_speculative_defaults(self) -> None:
         profile = recommended_parameters_for("vendor/future-model", None)
 

@@ -49,13 +49,21 @@ def recommended_parameters_for(
             "GLM 5.3 Flash 권장값",
         )
 
-    if model_id.endswith("deepseek-v4-flash-vision-exp"):
+    if _is_deepseek_flash(model_id):
+        # DeepSeek recommends temperature 1.3 for translation.
         return RecommendedParameters(
             {"temperature": 1.3},
             "DeepSeek 번역 권장값",
         )
 
     return RecommendedParameters({}, "등록된 권장값 없음")
+
+
+def _is_deepseek_flash(model_id: str) -> bool:
+    name = model_id.rsplit("/", 1)[-1].split(":", 1)[0]
+    return name in {"deepseek-flash", "deepseek-v4-flash-vision-exp"} or name.startswith(
+        "deepseek-v4.1-flash"
+    )
 
 
 def _thinking_enabled(reasoning: dict[str, Any] | None) -> bool:

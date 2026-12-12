@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .model_browser import ModelBrowserDialog
 from .model_catalog import MODEL_CATALOG
 from .model_profiles import recommended_parameters_for
 from .settings import (
@@ -244,13 +245,19 @@ class SettingsDialog(QDialog):
 
         form.addRow("OpenRouter API Key", self.api_key_input)
         form.addRow("DeepSeek API Key", self.deepseek_api_key_input)
+        key_storage_note = QLabel(
+            "API Key는 settings.json이 아니라 Windows 자격 증명 관리자에 "
+            "현재 Windows 사용자로 암호화되어 저장됩니다."
+        )
+        key_storage_note.setWordWrap(True)
+        form.addRow("키 저장", key_storage_note)
         codex_note = QLabel(
             "codex/ 모델은 설치된 Codex의 ChatGPT 로그인을 사용하며 API Key가 필요 없습니다."
         )
         codex_note.setWordWrap(True)
         form.addRow("Codex 요금제", codex_note)
         form.addRow("대상 언어", self.target_language_combo)
-        form.addRow("기본 모델", self.primary_model_combo)
+        form.addRow("기본 모델", self._model_row(self.primary_model_combo))
         form.addRow("기본 reasoning", self.primary_reasoning_combo)
         form.addRow("기본 적용 상태", self.primary_reasoning_status)
         form.addRow("기본 reasoning JSON", self.primary_reasoning_input)
@@ -259,7 +266,7 @@ class SettingsDialog(QDialog):
         form.addRow("기본 temperature", self.primary_temperature_input)
         form.addRow("기본 top_p", self.primary_top_p_input)
         form.addRow("기본 추가 파라미터 JSON", self.primary_extra_parameters_input)
-        form.addRow("폴백 모델", self.fallback_model_combo)
+        form.addRow("폴백 모델", self._model_row(self.fallback_model_combo))
         form.addRow("폴백 reasoning", self.fallback_reasoning_combo)
         form.addRow("폴백 적용 상태", self.fallback_reasoning_status)
         form.addRow("폴백 reasoning JSON", self.fallback_reasoning_input)
@@ -325,6 +332,22 @@ class SettingsDialog(QDialog):
         self._refresh_all_statuses()
         self._update_parameter_controls("primary")
         self._update_parameter_controls("fallback")
+
+    def _model_row(self, combo: QComboBox) -> QWidget:
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(combo, 1)
+        browse = QPushButton("목록에서 선택…")
+        browse.setToolTip("OpenRouter 모델을 가격·context·속도와 함께 보고 고릅니다")
+        browse.clicked.connect(lambda: self._browse_models(combo))
+        layout.addWidget(browse)
+        return row
+
+    def _browse_models(self, combo: QComboBox) -> None:
+        dialog = ModelBrowserDialog(self.api_key_input.text(), self)
+        if dialog.exec() == QDialog.DialogCode.Accepted and dialog.selected_model:
+            combo.setEditText(dialog.selected_model)
 
     @staticmethod
     def _new_reasoning_editor() -> QPlainTextEdit:
