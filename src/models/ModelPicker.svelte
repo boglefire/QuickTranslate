@@ -66,7 +66,14 @@
 
   onMount(() => {
     loadContext().then(() => loadCatalog());
-    const unlisten = listen("qt://picker-slot", () => loadContext());
+    // Reopened for a (maybe different) slot: start from its current model.
+    const unlisten = listen("qt://picker-slot", async () => {
+      query = "";
+      await loadContext();
+      await tick();
+      scrollToSelected();
+      document.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+    });
     return () => {
       unlisten.then((stop) => stop());
     };

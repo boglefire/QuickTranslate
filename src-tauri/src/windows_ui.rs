@@ -94,15 +94,57 @@ fn open_window(app: &AppHandle, label: &str, title: &str, size: (f64, f64)) {
         let _ = window.set_focus();
         return;
     }
+    // Created hidden and shown once the page has painted: a webview shows a
+    // blank white surface until its first frame, which flashes on dark themes.
     let built = WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
         .title(title)
         .inner_size(size.0, size.1)
         .min_inner_size(420.0, 360.0)
         .center()
+        .visible(false)
+        .background_color(window_background())
         .additional_browser_args(BROWSER_ARGS)
+        .on_page_load(|window, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Finished {
+                reveal(&window);
+            }
+        })
         .build();
-    if let Err(err) = built {
-        logger::log(&format!("{label} window failed: {err}"));
+    match built {
+        Ok(window) => {
+            if label == PICKER {
+                // Hide rather than close, so the next open is instant.
+                let handle = window.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = handle.hide();
+                    }
+                });
+            }
+            // Never leave the window hidden if the load event is missed.
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                if !window.is_visible().unwrap_or(true) {
+                    reveal(&window);
+                }
+            });
+        }
+        Err(err) => logger::log(&format!("{label} window failed: {err}")),
+    }
+}
+
+fn reveal(window: &tauri::WebviewWindow) {
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// The page background for the system theme, so even the first frame matches.
+fn window_background() -> tauri::window::Color {
+    if crate::win::apps_use_dark_theme() {
+        tauri::window::Color(0x23, 0x23, 0x25, 0xff)
+    } else {
+        tauri::window::Color(0xfb, 0xfb, 0xfa, 0xff)
     }
 }
 
@@ -265,7 +307,7 @@ pub fn picker_choose(app: AppHandle, slot: tauri::State<PickerSlot>, id: String)
     let slot = slot.0.lock().unwrap().clone();
     let _ = app.emit_to(SETTINGS, "qt://model-picked", Picked { slot, id });
     if let Some(window) = app.get_webview_window(PICKER) {
-        let _ = window.close();
+        let _ = window.hide();
     }
     if let Some(window) = app.get_webview_window(SETTINGS) {
         let _ = window.set_focus();
