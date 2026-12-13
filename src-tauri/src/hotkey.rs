@@ -1,0 +1,128 @@
+//! Global Ctrl+C+C detection with a low-level keyboard hook.
+//!
+//! The hook only timestamps key presses and hands events to a channel, so it
+//! returns immediately and never slows typing down.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::Sender;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HotkeyEvent {
+    /// First Ctrl+C: a good moment to warm up the connection.
+    FirstCopy,
+    /// Second Ctrl+C within the interval.
+    DoubleCopy,
+}
+
+static SENDER: OnceLock<Sender<HotkeyEvent>> = OnceLock::new();
+static INTERVAL_MS: AtomicU64 = AtomicU64::new(800);
+static LAST_COPY_MS: AtomicU64 = AtomicU64::new(0);
+static C_DOWN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_interval(ms: u64) {
+    INTERVAL_MS.store(ms, Ordering::Relaxed);
+}
+
+/// Pure decision used by the hook: returns the event for a fresh Ctrl+C press.
+pub fn on_copy_press(now_ms: u64, last_ms: &AtomicU64, interval_ms: u64) -> HotkeyEvent {
+    let last = last_ms.load(Ordering::Relaxed);
+    if last != 0 && now_ms.saturating_sub(last) <= interval_ms {
+        last_ms.store(0, Ordering::Relaxed);
+        HotkeyEvent::DoubleCopy
+    } else {
+        last_ms.store(now_ms, Ordering::Relaxed);
+        HotkeyEvent::FirstCopy
+    }
+}
+
+#[cfg(windows)]
+pub fn start(sender: Sender<HotkeyEvent>) {
+    let _ = SENDER.set(sender);
+    std::thread::Builder::new()
+        .name("qt-hotkey".into())
+        .spawn(|| unsafe { run_hook_loop() })
+        .expect("hotkey thread");
+}
+
+#[cfg(windows)]
+unsafe fn run_hook_loop() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, MSG, SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL,
+    };
+    let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), None, 0) };
+    if let Err(err) = hook {
+        crate::logger::log(&format!("keyboard hook failed: {err}"));
+        return;
+    }
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
+        unsafe {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn hook_proc(
+    code: i32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+    const VK_C: u32 = 0x43;
+
+    if code >= 0 {
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if info.vkCode == VK_C {
+            let message = wparam.0 as u32;
+            if message == WM_KEYDOWN || message == WM_SYSKEYDOWN {
+                // Ignore auto-repeat while C is held.
+                if !C_DOWN.swap(true, Ordering::Relaxed) {
+                    let ctrl =
+                        unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } as u16 & 0x8000 != 0;
+                    if ctrl {
+                        let event = on_copy_press(
+                            now_ms(),
+                            &LAST_COPY_MS,
+                            INTERVAL_MS.load(Ordering::Relaxed),
+                        );
+                        if let Some(sender) = SENDER.get() {
+                            let _ = sender.send(event);
+                        }
+                    }
+                }
+            } else if message == WM_KEYUP || message == WM_SYSKEYUP {
+                C_DOWN.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+fn now_ms() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn double_copy_within_interval() {
+        let last = AtomicU64::new(0);
+        assert_eq!(on_copy_press(1000, &last, 800), HotkeyEvent::FirstCopy);
+        assert_eq!(on_copy_press(1500, &last, 800), HotkeyEvent::DoubleCopy);
+        // A third press starts a new pair instead of triggering again.
+        assert_eq!(on_copy_press(1700, &last, 800), HotkeyEvent::FirstCopy);
+        assert_eq!(on_copy_press(3000, &last, 800), HotkeyEvent::FirstCopy);
+    }
+}

@@ -1,0 +1,49 @@
+:root {
+  color-scheme: light dark;
+  --bg: #fbfbfa;
+  --fg: #1d1d1f;
+  --muted: #8b8b8f;
+  --faint: rgba(0, 0, 0, 0.05);
+  --hover: rgba(0, 0, 0, 0.06);
+  --accent: #2f6fde;
+  --danger: #c2410c;
+  --selection: rgba(47, 111, 222, 0.22);
+  --font: "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", "Yu Gothic UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #232325;
+    --fg: #ececec;
+    --muted: #8e8e93;
+    --faint: rgba(255, 255, 255, 0.05);
+    --hover: rgba(255, 255, 255, 0.08);
+    --accent: #7eaaff;
+    --danger: #fb923c;
+    --selection: rgba(126, 170, 255, 0.28);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--selection);
+}
+
+button {
+  font: inherit;
+  color: inherit;
+}
