@@ -63,6 +63,8 @@ impl Popups {
             .min_inner_size(240.0, 72.0)
             .decorations(false)
             .shadow(false)
+            // Transparent so the page can draw its own rounded corners without a shadow.
+            .transparent(true)
             .always_on_top(true)
             .skip_taskbar(true)
             .resizable(true)

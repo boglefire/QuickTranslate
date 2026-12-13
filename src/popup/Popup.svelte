@@ -189,6 +189,14 @@
     padding: 14px 18px 8px;
     /* No window shadow, so a hairline keeps the edge visible on any background. */
     box-shadow: inset 0 0 0 1px var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+  }
+
+  /* The window itself is transparent; only the rounded panel is painted. */
+  :global(html),
+  :global(body) {
+    background: transparent;
   }
 
   .grip {
