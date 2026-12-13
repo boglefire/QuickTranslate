@@ -2,12 +2,13 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "popup",
   "description": "Translation popup windows",
-  "windows": ["popup-*", "overlay-*"],
+  "windows": ["popup-*", "overlay-*", "settings", "models"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
     "core:window:allow-set-size",
     "core:window:allow-inner-size",
-    "core:window:allow-scale-factor"
+    "core:window:allow-scale-factor",
+    "core:window:allow-close"
   ]
 }

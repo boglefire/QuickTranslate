@@ -54,6 +54,8 @@ pub struct Settings {
     pub region_hotkey: String,
     /// Translate the last region again without dragging.
     pub repeat_hotkey: String,
+    /// Copy each finished translation to the clipboard.
+    pub auto_copy: bool,
 }
 
 impl Default for Settings {
@@ -73,6 +75,7 @@ impl Default for Settings {
             image_model: None,
             region_hotkey: "Ctrl+Shift+X".into(),
             repeat_hotkey: "Ctrl+Shift+R".into(),
+            auto_copy: false,
         }
     }
 }

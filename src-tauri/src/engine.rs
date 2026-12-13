@@ -21,7 +21,7 @@ const WARM_EVERY: Duration = Duration::from_secs(20);
 pub struct Engine {
     pub client: reqwest::Client,
     pub settings: Mutex<Settings>,
-    permits: Arc<Semaphore>,
+    permits: Mutex<Arc<Semaphore>>,
     next_job: AtomicU64,
     cache: Mutex<HashMap<String, (Instant, String, String)>>,
     last_warm: Mutex<Option<Instant>>,
@@ -39,11 +39,23 @@ impl Engine {
         Self {
             client,
             settings: Mutex::new(settings),
-            permits,
+            permits: Mutex::new(permits),
             next_job: AtomicU64::new(0),
             cache: Mutex::new(HashMap::new()),
             last_warm: Mutex::new(None),
         }
+    }
+
+    /// Replace the settings in use (already saved by the caller).
+    pub fn apply(&self, settings: Settings) {
+        let mut current = self.settings.lock().unwrap();
+        if current.max_concurrent != settings.max_concurrent {
+            // Running jobs keep their permits from the old pool.
+            *self.permits.lock().unwrap() =
+                Arc::new(Semaphore::new(settings.max_concurrent.max(1)));
+        }
+        *current = settings;
+        *self.last_warm.lock().unwrap() = None;
     }
 
     /// Get the primary model's provider ready ahead of the request: open its
@@ -243,12 +255,18 @@ async fn run_job(
             v.notice = Some("최근 번역을 다시 보여 줍니다".into());
         });
         logger::log(&format!("job={job} cache_hit"));
+        if settings.auto_copy
+            && let Some(text) = popups.snapshot(label).map(|v| v.text)
+        {
+            copy_text(text.trim());
+        }
         return;
     }
 
+    let pool = engine.permits.lock().unwrap().clone();
     let permit = tokio::select! {
         _ = cancel.cancelled() => return,
-        p = engine.permits.clone().acquire_owned() => p,
+        p = pool.acquire_owned() => p,
     };
     let Ok(_permit) = permit else { return };
 
@@ -315,6 +333,9 @@ async fn run_job(
                     v.total_ms = Some(total);
                     v.first_ms = Some(done.first_token_ms);
                 });
+                if settings.auto_copy {
+                    copy_text(output.trim());
+                }
                 store(
                     &engine,
                     cache_key(choice),
@@ -348,6 +369,13 @@ async fn run_job(
         .map(|e| e.user_message())
         .unwrap_or_else(|| "번역하지 못했습니다".into());
     fail(app, label, job, &message);
+}
+
+fn copy_text(text: &str) {
+    match arboard::Clipboard::new().and_then(|mut c| c.set_text(text.to_string())) {
+        Ok(()) => logger::log("auto copy done"),
+        Err(err) => logger::log(&format!("auto copy failed: {err}")),
+    }
 }
 
 fn fail(app: &AppHandle, label: &str, job: u64, message: &str) {

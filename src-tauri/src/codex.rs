@@ -245,6 +245,33 @@ pub async fn warm() {
     }
 }
 
+/// The models the signed-in ChatGPT plan offers (`model/list`), raw.
+pub async fn list_models() -> Result<Vec<Value>, ProviderError> {
+    let server = server().await?;
+    let mut models = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut params = json!({"limit": 100});
+        if let Some(c) = &cursor {
+            params["cursor"] = json!(c);
+        }
+        let page = server.request("model/list", params, RPC_TIMEOUT).await?;
+        if let Some(items) = page.get("data").and_then(Value::as_array) {
+            models.extend(items.iter().cloned());
+        }
+        let next = page
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string);
+        // Stop on the last page, and on a server that repeats its cursor.
+        if next.is_none() || next == cursor || models.len() > 500 {
+            return Ok(models);
+        }
+        cursor = next;
+    }
+}
+
 /// Stop the app-server (on quit).
 pub fn shutdown() {
     if let Ok(slot) = SERVER.try_lock()
@@ -487,6 +514,16 @@ fn classify(detail: &str) -> ProviderError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_codex_models() {
+        let models = list_models().await;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&models.as_ref().map_err(|e| format!("{e:?}"))).unwrap()
+        );
+    }
 
     #[test]
     fn classifies_codex_errors() {

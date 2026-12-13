@@ -6,6 +6,7 @@ mod engine;
 mod hotkey;
 mod lang;
 mod logger;
+mod models;
 mod openrouter;
 mod overlay;
 mod popup;
@@ -14,6 +15,7 @@ mod secrets;
 mod settings;
 mod sse;
 mod win;
+mod windows_ui;
 
 use engine::Engine;
 use overlay::Overlays;
@@ -173,33 +175,22 @@ pub(crate) fn foreground_is_ours() -> bool {
     false
 }
 
-/// Region and repeat-region hotkeys (RegisterHotKey via the global-shortcut plugin).
+/// Region and repeat-region hotkeys (RegisterHotKey via the global-shortcut
+/// plugin). The handler reads the registered keys, so settings can change them.
 fn register_shortcuts(app: &AppHandle) {
-    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
-    let (region, repeat) = {
-        let settings = app.state::<Engine>().settings.lock().unwrap().clone();
-        (settings.region_hotkey, settings.repeat_hotkey)
-    };
-    let parse = |text: &str| -> Option<Shortcut> {
-        match text.parse::<Shortcut>() {
-            Ok(shortcut) => Some(shortcut),
-            Err(err) => {
-                logger::log(&format!("hotkey '{text}' invalid: {err}"));
-                None
-            }
-        }
-    };
-    let region_key = parse(&region);
-    let repeat_key = parse(&repeat);
+    use tauri_plugin_global_shortcut::ShortcutState;
     let plugin = tauri_plugin_global_shortcut::Builder::new()
-        .with_handler(move |app, shortcut, event| {
+        .with_handler(|app, shortcut, event| {
             if event.state() != ShortcutState::Pressed {
                 return;
             }
-            if Some(*shortcut) == region_key {
+            let keys = app.state::<windows_ui::Shortcuts>();
+            let region = *keys.region.lock().unwrap();
+            let repeat = *keys.repeat.lock().unwrap();
+            if Some(*shortcut) == region {
                 app.state::<Engine>().warm_up();
                 app.state::<Overlays>().begin(app);
-            } else if Some(*shortcut) == repeat_key {
+            } else if Some(*shortcut) == repeat {
                 app.state::<Overlays>().repeat(app);
             }
         })
@@ -208,30 +199,46 @@ fn register_shortcuts(app: &AppHandle) {
         logger::log(&format!("global shortcut plugin failed: {err}"));
         return;
     }
-    for (name, key) in [(region.as_str(), region_key), (repeat.as_str(), repeat_key)] {
-        if let Some(key) = key {
-            match app.global_shortcut().register(key) {
-                Ok(()) => logger::log(&format!("hotkey {name} registered")),
-                // Usually another app already owns the combination.
-                Err(err) => logger::log(&format!("hotkey {name} not registered: {err}")),
-            }
-        }
+    let settings = app.state::<Engine>().settings.lock().unwrap().clone();
+    if let Err(err) =
+        windows_ui::apply_shortcuts(app, &settings.region_hotkey, &settings.repeat_hotkey)
+    {
+        logger::log(&format!("hotkeys: {err}"));
     }
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let translate = MenuItem::with_id(app, "translate", "클립보드 번역", true, None::<&str>)?;
+    let region = MenuItem::with_id(app, "region", "영역 번역", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "설정", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
-        &[&translate, &PredefinedMenuItem::separator(app)?, &quit],
+        &[
+            &translate,
+            &region,
+            &PredefinedMenuItem::separator(app)?,
+            &settings,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
     )?;
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("QuickTranslate 2")
         .menu(&menu)
         .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let tauri::tray::TrayIconEvent::DoubleClick { .. } = event {
+                windows_ui::open_settings(tray.app_handle());
+            }
+        })
         .on_menu_event(|app, event| match event.id.as_ref() {
             "translate" => translate_clipboard_now(app),
+            "region" => {
+                app.state::<Engine>().warm_up();
+                app.state::<Overlays>().begin(app);
+            }
+            "settings" => windows_ui::open_settings(app),
             "quit" => {
                 codex::shutdown();
                 app.exit(0)
@@ -254,6 +261,9 @@ pub fn run() {
         .manage(Engine::new(settings))
         .manage(Popups::default())
         .manage(Overlays::default())
+        .manage(models::Models::default())
+        .manage(windows_ui::Shortcuts::default())
+        .manage(windows_ui::PickerSlot::default())
         .invoke_handler(tauri::generate_handler![
             debug_log,
             popup_snapshot,
@@ -261,7 +271,16 @@ pub fn run() {
             popup_set_pinned,
             set_font_size,
             overlay_select,
-            overlay_cancel
+            overlay_cancel,
+            windows_ui::settings_get,
+            windows_ui::settings_save,
+            windows_ui::key_set,
+            windows_ui::models_catalog,
+            windows_ui::models_speeds,
+            windows_ui::picker_open,
+            windows_ui::picker_context,
+            windows_ui::picker_choose,
+            windows_ui::shortcuts_pause
         ])
         .setup(move |app| {
             logger::log(&format!(
@@ -275,6 +294,9 @@ pub fn run() {
             register_shortcuts(&handle);
             handle.state::<Engine>().warm_up();
             start_hotkey(&handle, interval);
+            if std::env::var("QT_OPEN_SETTINGS").is_ok() {
+                windows_ui::open_settings(&handle);
+            }
             if let Ok(text) = std::env::var("QT_DEBUG_TEXT") {
                 let delayed = handle.clone();
                 std::thread::spawn(move || {

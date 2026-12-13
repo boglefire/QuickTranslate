@@ -1,0 +1,603 @@
+<script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
+  import { onMount } from "svelte";
+  import "../lib/ui.css";
+  import type { Catalog, ModelChoice, ModelInfo, Settings, SettingsState, Slot } from "../lib/types";
+  import { LANGUAGES, effortLabel, pricePair, providerId, providerOf, shortName } from "../lib/format";
+  import HotkeyInput from "./HotkeyInput.svelte";
+
+  let settings = $state<Settings | null>(null);
+  let keys = $state<Record<string, boolean>>({});
+  let catalog = $state<Map<string, ModelInfo>>(new Map());
+  let status = $state<{ text: string; error: boolean } | null>(null);
+  let keyDrafts = $state<Record<string, string>>({ openrouter: "", deepseek: "", claude: "" });
+
+  let savedSnapshot = "";
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let statusTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function showStatus(text: string, error = false) {
+    status = { text, error };
+    clearTimeout(statusTimer);
+    if (!error) statusTimer = setTimeout(() => (status = null), 1600);
+  }
+
+  async function load() {
+    const state = await invoke<SettingsState>("settings_get");
+    savedSnapshot = JSON.stringify(state.settings);
+    settings = state.settings;
+    keys = state.keys;
+  }
+
+  async function loadCatalog(force = false) {
+    const result = await invoke<Catalog>("models_catalog", { force });
+    catalog = new Map(result.models.map((m) => [m.id, m]));
+  }
+
+  async function save(snapshot: string) {
+    try {
+      await invoke("settings_save", { settings: JSON.parse(snapshot) });
+      savedSnapshot = snapshot;
+      showStatus("저장됨");
+    } catch (err) {
+      showStatus(String(err), true);
+      // Show what was actually kept (for example the previous hotkeys).
+      await load();
+    }
+  }
+
+  // Every change is saved shortly after it is made; there is no Save button.
+  $effect(() => {
+    if (!settings) return;
+    const snapshot = JSON.stringify(settings);
+    if (snapshot === savedSnapshot) return;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => save(snapshot), 250);
+  });
+
+  onMount(() => {
+    load();
+    loadCatalog();
+    const unlisten = listen<{ slot: Slot; id: string }>("qt://model-picked", (event) => {
+      choose(event.payload.slot, event.payload.id);
+    });
+    return () => {
+      unlisten.then((stop) => stop());
+    };
+  });
+
+  const choiceFor = (slot: Slot): ModelChoice | null =>
+    !settings ? null : slot === "image" ? settings.image_model : settings[slot];
+
+  /** Put a picked model in a slot, dropping options the new model does not take. */
+  function choose(slot: Slot, id: string) {
+    if (!settings) return;
+    const info = catalog.get(id);
+    const previous = choiceFor(slot);
+    const next: ModelChoice = {
+      model: id,
+      effort: previous?.effort ?? null,
+      temperature: previous?.temperature ?? null,
+      top_p: previous?.top_p ?? null,
+    };
+    if (info) {
+      if (next.effort && !info.efforts.includes(next.effort)) next.effort = null;
+      if (!info.params.includes("temperature")) next.temperature = null;
+      if (!info.params.includes("top_p")) next.top_p = null;
+    }
+    if (slot === "image") settings.image_model = next;
+    else settings[slot] = next;
+    // The catalog may not know a model added since it was read.
+    if (!info) loadCatalog(true);
+  }
+
+  const pick = (slot: Slot) => invoke("picker_open", { which: slot });
+
+  /** Effort choices for a model: "기본" (provider default) plus what it takes. */
+  function effortOptions(choice: ModelChoice) {
+    const info = catalog.get(choice.model);
+    const known = info ? info.efforts : ["none", "low", "medium", "high"];
+    const options = [...known];
+    if (choice.effort && !options.includes(choice.effort)) options.push(choice.effort);
+    return { info, options };
+  }
+
+  async function saveKey(provider: string) {
+    const value = keyDrafts[provider].trim();
+    if (!value) return;
+    try {
+      keys = await invoke<Record<string, boolean>>("key_set", { provider, value });
+      keyDrafts[provider] = "";
+      showStatus("키를 저장했습니다");
+      if (provider === "claude") loadCatalog(true);
+    } catch (err) {
+      showStatus(String(err), true);
+    }
+  }
+
+  async function deleteKey(provider: string) {
+    try {
+      keys = await invoke<Record<string, boolean>>("key_set", { provider, value: "" });
+      showStatus("키를 지웠습니다");
+    } catch (err) {
+      showStatus(String(err), true);
+    }
+  }
+
+  const KEY_ROWS: [string, string][] = [
+    ["openrouter", "OpenRouter"],
+    ["deepseek", "DeepSeek"],
+    ["claude", "Claude"],
+  ];
+
+  const step = (value: number, delta: number, min: number, max: number, digits = 0) =>
+    Math.min(max, Math.max(min, +(value + delta).toFixed(digits)));
+
+  const numberOrNull = (text: string) => (text.trim() === "" ? null : Number(text));
+</script>
+
+{#snippet modelRow(slot: Slot, label: string)}
+  {@const choice = choiceFor(slot)}
+  {@const info = choice ? catalog.get(choice.model) : undefined}
+  <div class="row">
+    <span class="label">{label}</span>
+    <div class="control">
+      <button class="model" onclick={() => pick(slot)}>
+        {#if choice && choice.model}
+          <span class="model-name">{info ? shortName(info) : providerId(choice.model)}</span>
+          <span class="model-meta">
+            {info?.provider ?? providerOf(choice.model)}
+            {#if info}· {info.image_input ? "텍스트·이미지" : "텍스트"} · {pricePair(info)}{/if}
+          </span>
+        {:else}
+          <span class="model-name muted">{slot === "image" ? "기본 모델 사용" : "없음"}</span>
+        {/if}
+        <svg class="chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5l4.5 4.5L6 12.5" /></svg>
+      </button>
+      {#if slot !== "primary" && choice && choice.model}
+        <button
+          class="link"
+          title={slot === "image" ? "이미지도 기본 모델로 번역" : "폴백 쓰지 않기"}
+          onclick={() => {
+            if (!settings) return;
+            if (slot === "image") settings.image_model = null;
+            else settings.fallback = { model: "", effort: null, temperature: null, top_p: null };
+          }}>해제</button
+        >
+      {/if}
+    </div>
+  </div>
+  {#if choice && choice.model}
+    {@const { info: model, options } = effortOptions(choice)}
+    <div class="row sub">
+      <span class="label">effort</span>
+      <div class="control">
+        {#if model && model.efforts.length === 0}
+          <span class="muted">이 모델은 effort를 고를 수 없습니다</span>
+        {:else}
+          <div class="segmented" role="group" aria-label="{label} effort">
+            <button
+              aria-pressed={choice.effort === null}
+              title="제공자 기본값{model?.default_effort ? ` (${model.default_effort})` : ''}"
+              onclick={() => (choice.effort = null)}>기본</button
+            >
+            {#each options as effort (effort)}
+              {@const unsupported = !!model && !model.efforts.includes(effort)}
+              <button
+                class:unsupported
+                aria-pressed={choice.effort === effort}
+                title={unsupported ? "이 모델이 지원하지 않는 값" : undefined}
+                onclick={() => (choice.effort = effort)}>{effortLabel(effort, !!model?.effort_toggle)}</button
+              >
+            {/each}
+          </div>
+        {/if}
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
+<main class="window">
+  {#if settings}
+    <div class="page">
+      <section>
+        <h2>번역 모델</h2>
+        {@render modelRow("primary", "기본")}
+        {@render modelRow("fallback", "폴백")}
+        <p class="hint">기본 모델이 실패하거나 첫 글자가 늦을 때만 폴백 모델로 다시 보냅니다.</p>
+        {@render modelRow("image", "이미지")}
+      </section>
+
+      <section>
+        <h2>API 키</h2>
+        {#each KEY_ROWS as [provider, name] (provider)}
+          <form
+            class="row"
+            onsubmit={(event) => {
+              event.preventDefault();
+              saveKey(provider);
+            }}
+          >
+            <label class="label" for="key-{provider}">{name}</label>
+            <div class="control">
+              <input
+                id="key-{provider}"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder={keys[provider] ? "저장됨 · 바꾸려면 새 키 입력" : "키를 붙여 넣고 Enter"}
+                bind:value={keyDrafts[provider]}
+                onblur={() => saveKey(provider)}
+              />
+              {#if keys[provider]}
+                <span class="dot" title="저장됨"></span>
+                <button type="button" class="link" onclick={() => deleteKey(provider)}>지우기</button>
+              {/if}
+            </div>
+          </form>
+        {/each}
+        <div class="row">
+          <span class="label">Codex</span>
+          <div class="control"><span class="muted">Codex 앱의 ChatGPT 로그인을 씁니다</span></div>
+        </div>
+        <p class="hint">키는 Windows 자격 증명 관리자에만 저장되고 이 화면에 다시 표시되지 않습니다.</p>
+      </section>
+
+      <section>
+        <h2>단축키</h2>
+        <div class="row">
+          <span class="label">클립보드 번역</span>
+          <div class="control"><span class="keys">Ctrl+C</span><span class="muted">두 번</span></div>
+        </div>
+        <div class="row">
+          <span class="label">영역 번역</span>
+          <div class="control"><HotkeyInput bind:value={settings.region_hotkey} /></div>
+        </div>
+        <div class="row">
+          <span class="label">같은 영역 다시</span>
+          <div class="control"><HotkeyInput bind:value={settings.repeat_hotkey} /></div>
+        </div>
+      </section>
+
+      <section>
+        <h2>번역 창</h2>
+        <div class="row">
+          <span class="label">새 창</span>
+          <div class="control">
+            <div class="segmented" role="group" aria-label="새 번역 창">
+              <button aria-pressed={settings.pin_new_popups} onclick={() => settings && (settings.pin_new_popups = true)}
+                >고정</button
+              >
+              <button
+                aria-pressed={!settings.pin_new_popups}
+                onclick={() => settings && (settings.pin_new_popups = false)}>비고정</button
+              >
+            </div>
+            <span class="muted">
+              {settings.pin_new_popups ? "Esc나 ✕로만 닫힘" : "바깥을 클릭하면 닫힘"}
+            </span>
+          </div>
+        </div>
+        <div class="row">
+          <span class="label">글자 크기</span>
+          <div class="control stepper">
+            <button aria-label="작게" onclick={() => settings && (settings.font_size = step(settings.font_size, -1, 11, 32))}
+              >−</button
+            >
+            <output>{settings.font_size}</output>
+            <button aria-label="크게" onclick={() => settings && (settings.font_size = step(settings.font_size, 1, 11, 32))}
+              >+</button
+            >
+          </div>
+        </div>
+        <div class="row">
+          <span class="label">줄 간격</span>
+          <div class="control stepper">
+            <button
+              aria-label="좁게"
+              onclick={() => settings && (settings.line_height = step(settings.line_height, -0.1, 1, 2.4, 1))}>−</button
+            >
+            <output>{settings.line_height.toFixed(1)}</output>
+            <button
+              aria-label="넓게"
+              onclick={() => settings && (settings.line_height = step(settings.line_height, 0.1, 1, 2.4, 1))}>+</button
+            >
+          </div>
+        </div>
+        <div class="row">
+          <label class="label" for="foreign">한국어 원문</label>
+          <div class="control">
+            <select id="foreign" bind:value={settings.foreign_language}>
+              {#each LANGUAGES as [code, name] (code)}
+                <option value={code}>{name}</option>
+              {/each}
+            </select>
+            <span class="muted">로 번역 (외국어 원문은 한국어로)</span>
+          </div>
+        </div>
+      </section>
+
+      <details>
+        <summary><h2>고급</h2></summary>
+        {#each [["primary", "기본 모델"], ["fallback", "폴백 모델"]] as [slot, name] (slot)}
+          {@const choice = choiceFor(slot as Slot)}
+          {@const info = choice ? catalog.get(choice.model) : undefined}
+          {#if choice && choice.model && (!info || info.params.length > 0)}
+            <div class="row">
+              <span class="label">{name}</span>
+              <div class="control params">
+                {#each ["temperature", "top_p"] as param (param)}
+                  {#if !info || info.params.includes(param)}
+                    {@const fallbackText = info?.param_defaults[param] !== undefined ? `기본 ${info.param_defaults[param]}` : "모델 기본"}
+                    <label>
+                      <span class="muted">{param}</span>
+                      <input
+                        type="number"
+                        step="0.05"
+                        min="0"
+                        max={param === "top_p" ? 1 : 2}
+                        placeholder={fallbackText}
+                        value={(param === "temperature" ? choice.temperature : choice.top_p) ?? ""}
+                        onchange={(event) => {
+                          const value = numberOrNull(event.currentTarget.value);
+                          if (param === "temperature") choice.temperature = value;
+                          else choice.top_p = value;
+                        }}
+                      />
+                    </label>
+                  {/if}
+                {/each}
+              </div>
+            </div>
+          {/if}
+        {/each}
+        <p class="hint">비워 두면 보내지 않고 모델 기본값을 씁니다. 모델이 받지 않는 값은 칸이 나오지 않습니다.</p>
+        <div class="row">
+          <span class="label">제한 시간</span>
+          <div class="control params">
+            <label
+              ><span class="muted">첫 글자</span>
+              <input type="number" min="1" max="120" bind:value={settings.first_token_timeout_s} /><span class="muted"
+                >초</span
+              ></label
+            >
+            <label
+              ><span class="muted">응답 멈춤</span>
+              <input type="number" min="1" max="300" bind:value={settings.stall_timeout_s} /><span class="muted">초</span
+              ></label
+            >
+          </div>
+        </div>
+        <div class="row">
+          <span class="label">동시 번역</span>
+          <div class="control params">
+            <label><input type="number" min="1" max="8" bind:value={settings.max_concurrent} /><span class="muted">개</span></label>
+          </div>
+        </div>
+        <div class="row">
+          <span class="label">Ctrl+C 두 번 간격</span>
+          <div class="control params">
+            <label
+              ><input type="number" min="200" max="2000" step="50" bind:value={settings.trigger_interval_ms} /><span
+                class="muted">ms 안에</span
+              ></label
+            >
+          </div>
+        </div>
+        <div class="row">
+          <span class="label">자동 복사</span>
+          <div class="control">
+            <div class="segmented" role="group" aria-label="자동 복사">
+              <button aria-pressed={!settings.auto_copy} onclick={() => settings && (settings.auto_copy = false)}>끔</button>
+              <button aria-pressed={settings.auto_copy} onclick={() => settings && (settings.auto_copy = true)}>켬</button>
+            </div>
+            <span class="muted">번역이 끝나면 클립보드에 복사</span>
+          </div>
+        </div>
+      </details>
+    </div>
+  {/if}
+  <footer role="status" class:error={status?.error}>{status?.text ?? ""}</footer>
+</main>
+
+<style>
+  .page {
+    flex: 1;
+    overflow-y: auto;
+    padding: 18px 24px 24px;
+  }
+
+  section,
+  details {
+    padding: 4px 0 14px;
+  }
+
+  section + section,
+  section + details {
+    border-top: 1px solid var(--faint);
+    padding-top: 14px;
+  }
+
+  h2 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    display: inline;
+  }
+
+  section > h2 {
+    display: block;
+  }
+
+  summary {
+    cursor: pointer;
+    list-style-position: outside;
+    margin-left: 14px;
+    color: var(--muted);
+  }
+
+  details[open] summary {
+    margin-bottom: 8px;
+  }
+
+  .row {
+    display: grid;
+    grid-template-columns: 112px 1fr;
+    align-items: center;
+    gap: 12px;
+    min-height: 38px;
+    margin: 0;
+  }
+
+  .row.sub {
+    min-height: 34px;
+    margin-bottom: 6px;
+  }
+
+  .label {
+    color: var(--fg);
+  }
+
+  .row.sub .label {
+    color: var(--muted);
+    padding-left: 10px;
+  }
+
+  .control {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .hint {
+    margin: 2px 0 8px 124px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .model {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-rows: auto auto;
+    column-gap: 8px;
+    text-align: left;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .model:hover {
+    background: var(--hover);
+  }
+
+  .model-name {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .model-meta {
+    grid-row: 2;
+    font-size: 12px;
+    color: var(--muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chevron {
+    grid-row: 1 / 3;
+    grid-column: 2;
+    align-self: center;
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: var(--muted);
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  input[type="password"] {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  .keys {
+    padding: 1px 7px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    font-size: 12px;
+  }
+
+  .stepper {
+    gap: 0;
+  }
+
+  .stepper button {
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--line);
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .stepper button:first-child {
+    border-radius: 6px 0 0 6px;
+  }
+
+  .stepper button:last-child {
+    border-radius: 0 6px 6px 0;
+  }
+
+  .stepper button:hover {
+    background: var(--hover);
+  }
+
+  .stepper output {
+    min-width: 44px;
+    height: 28px;
+    display: grid;
+    place-items: center;
+    border-block: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .params {
+    gap: 14px;
+  }
+
+  .params label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  footer {
+    min-height: 28px;
+    padding: 5px 24px;
+    font-size: 12px;
+    color: var(--muted);
+    text-align: right;
+  }
+
+  footer.error {
+    color: var(--danger);
+  }
+</style>
