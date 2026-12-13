@@ -1,0 +1,395 @@
+//! Translation providers behind one streaming call.
+//!
+//! A model string names its provider by prefix: `openrouter/…`, `deepseek/…`
+//! (DeepSeek's own API), `claude/…` (Anthropic API) or `codex/…` (ChatGPT
+//! plan through the local Codex app). Anything else goes to OpenRouter.
+
+use crate::settings::ModelChoice;
+use crate::{claude, codex, openrouter, secrets, sse};
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Provider {
+    OpenRouter,
+    DeepSeek,
+    Claude,
+    Codex,
+}
+
+impl Provider {
+    /// Provider and the provider's own model id.
+    pub fn of(model: &str) -> (Provider, &str) {
+        let model = model.trim();
+        for (prefix, provider) in [
+            ("openrouter/", Provider::OpenRouter),
+            ("deepseek/", Provider::DeepSeek),
+            ("claude/", Provider::Claude),
+            ("codex/", Provider::Codex),
+        ] {
+            if let Some(id) = model.strip_prefix(prefix) {
+                return (provider, id);
+            }
+        }
+        (Provider::OpenRouter, model)
+    }
+
+    pub fn prefix(self) -> &'static str {
+        match self {
+            Provider::OpenRouter => "openrouter/",
+            Provider::DeepSeek => "deepseek/",
+            Provider::Claude => "claude/",
+            Provider::Codex => "codex/",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Provider::OpenRouter => "OpenRouter",
+            Provider::DeepSeek => "DeepSeek",
+            Provider::Claude => "Claude",
+            Provider::Codex => "Codex",
+        }
+    }
+
+    /// Credential Manager entry holding the API key (Codex uses its own login).
+    pub fn secret(self) -> Option<&'static str> {
+        match self {
+            Provider::OpenRouter => Some(secrets::OPENROUTER),
+            Provider::DeepSeek => Some(secrets::DEEPSEEK),
+            Provider::Claude => Some(secrets::CLAUDE),
+            Provider::Codex => None,
+        }
+    }
+
+    /// A cheap URL to open the HTTPS connection ahead of a request.
+    pub fn warm_url(self) -> Option<&'static str> {
+        match self {
+            Provider::OpenRouter => Some("https://openrouter.ai/api/v1/models"),
+            Provider::DeepSeek => Some("https://api.deepseek.com/models"),
+            Provider::Claude => Some("https://api.anthropic.com/v1/models"),
+            Provider::Codex => None,
+        }
+    }
+}
+
+/// What the user sends: text, or a PNG (base64) to read and translate.
+#[derive(Clone, Copy)]
+pub enum Content<'a> {
+    Text(&'a str),
+    Image(&'a str),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProviderError {
+    Cancelled,
+    NoKey(&'static str),
+    FirstTokenTimeout(u64),
+    Stalled(u64),
+    Http(u16, String),
+    Network(String),
+    Stream(String),
+    /// The model declined the request (Claude `stop_reason: refusal`).
+    Refused,
+    /// A provider-specific problem, already phrased for the user.
+    Service(String),
+    Empty,
+}
+
+impl ProviderError {
+    /// Short Korean message for the popup.
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::Cancelled => "취소됨".into(),
+            Self::NoKey(provider) => {
+                format!("{provider} API 키가 없습니다. 설정에서 키를 입력해 주세요.")
+            }
+            Self::FirstTokenTimeout(s) => format!("{s}초 안에 응답이 시작되지 않았습니다"),
+            Self::Stalled(s) => format!("응답이 {s}초 동안 멈췄습니다"),
+            Self::Http(401, _) => "API 키가 올바르지 않습니다 (401)".into(),
+            Self::Http(402, _) => "크레딧이 부족합니다 (402)".into(),
+            Self::Http(404, _) => "모델을 찾을 수 없습니다 (404)".into(),
+            Self::Http(429, _) => "요청 한도를 넘었습니다 (429)".into(),
+            Self::Http(code, detail) if detail.is_empty() => format!("서버 오류 ({code})"),
+            Self::Http(code, detail) => format!("서버 오류 ({code}): {detail}"),
+            Self::Network(_) => "번역 서버에 연결할 수 없습니다".into(),
+            Self::Stream(detail) => format!("응답 중 오류: {detail}"),
+            Self::Refused => "모델이 이 요청을 거절했습니다".into(),
+            Self::Service(message) => message.clone(),
+            Self::Empty => "응답이 비어 있습니다".into(),
+        }
+    }
+
+    /// Very short reason for the fallback notice.
+    pub fn short_reason(&self) -> String {
+        match self {
+            Self::NoKey(_) => "키 없음".into(),
+            Self::FirstTokenTimeout(_) | Self::Stalled(_) => "응답 지연".into(),
+            Self::Http(code, _) => format!("오류 {code}"),
+            Self::Network(_) => "연결 실패".into(),
+            Self::Refused => "거절됨".into(),
+            Self::Stream(_) | Self::Empty | Self::Service(_) => "응답 오류".into(),
+            Self::Cancelled => "취소".into(),
+        }
+    }
+
+    /// Log-safe description (no request or response text).
+    pub fn log_reason(&self) -> String {
+        match self {
+            Self::Http(code, _) => format!("http_{code}"),
+            Self::Network(e) => format!("network: {e}"),
+            other => format!("{other:?}"),
+        }
+    }
+}
+
+pub struct StreamResult {
+    pub first_token_ms: u64,
+    /// Full model string (with provider prefix) the provider reports it ran,
+    /// when different from the request.
+    pub served_model: Option<String>,
+}
+
+pub struct Limits {
+    pub first_token: Duration,
+    pub stall: Duration,
+}
+
+/// Stream a translation from whichever provider `choice.model` names.
+pub async fn stream(
+    client: &reqwest::Client,
+    choice: &ModelChoice,
+    system: &str,
+    content: Content<'_>,
+    cancel: &CancellationToken,
+    limits: Limits,
+    on_delta: impl FnMut(&str),
+) -> Result<StreamResult, ProviderError> {
+    let (provider, id) = Provider::of(&choice.model);
+    if provider == Provider::Codex {
+        return codex::stream(id, choice, system, content, cancel, limits, on_delta).await;
+    }
+    let secret = provider.secret().expect("HTTP providers have keys");
+    let key = secrets::read(secret).ok_or(ProviderError::NoKey(provider.label()))?;
+    let (request, parse): (_, sse::Parser) = match provider {
+        Provider::OpenRouter => (
+            openrouter::openrouter_call(client, &key, id, choice, system, content),
+            openrouter::parse_event,
+        ),
+        Provider::DeepSeek => (
+            openrouter::deepseek_call(client, &key, id, choice, system, content),
+            openrouter::parse_event,
+        ),
+        Provider::Claude => (
+            claude::call(client, &key, id, choice, system, content),
+            claude::parse_event,
+        ),
+        Provider::Codex => unreachable!("handled above"),
+    };
+    let result = sse::run(request, cancel, limits, parse, on_delta).await?;
+    Ok(StreamResult {
+        first_token_ms: result.first_token_ms,
+        served_model: result
+            .served_model
+            .filter(|served| served != id)
+            .map(|served| format!("{}{served}", provider.prefix())),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_prefix_picks_provider() {
+        assert_eq!(
+            Provider::of("openrouter/deepseek/deepseek-v4.1-flash-1017"),
+            (Provider::OpenRouter, "deepseek/deepseek-v4.1-flash-1017")
+        );
+        assert_eq!(
+            Provider::of("deepseek/deepseek-flash"),
+            (Provider::DeepSeek, "deepseek-flash")
+        );
+        assert_eq!(
+            Provider::of("claude/claude-haiku-5-5"),
+            (Provider::Claude, "claude-haiku-5-5")
+        );
+        assert_eq!(
+            Provider::of("codex/gpt-6-luna"),
+            (Provider::Codex, "gpt-6-luna")
+        );
+        assert_eq!(
+            Provider::of("tencent/hy4-flash"),
+            (Provider::OpenRouter, "tencent/hy4-flash")
+        );
+    }
+}
+
+/// Real calls with the keys in Credential Manager (and the Codex login).
+/// Run on demand: `cargo test live_ -- --ignored --nocapture`.
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    async fn translate(
+        model: &str,
+        effort: Option<&str>,
+        text: &str,
+    ) -> Result<(String, u64), ProviderError> {
+        let client = reqwest::Client::new();
+        let choice = ModelChoice::new(model, effort);
+        let cancel = CancellationToken::new();
+        let limits = Limits {
+            first_token: Duration::from_secs(30),
+            stall: Duration::from_secs(30),
+        };
+        let mut out = String::new();
+        let started = std::time::Instant::now();
+        let system = crate::engine::system_prompt("ko");
+        let result = stream(
+            &client,
+            &choice,
+            &system,
+            Content::Text(text),
+            &cancel,
+            limits,
+            |d| out.push_str(d),
+        )
+        .await?;
+        println!(
+            "{model}: first={}ms total={}ms served={:?} -> {out}",
+            result.first_token_ms,
+            started.elapsed().as_millis(),
+            result.served_model
+        );
+        Ok((out, result.first_token_ms))
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_claude_rejects_bad_key() {
+        let client = reqwest::Client::new();
+        let choice = ModelChoice::new("claude/claude-haiku-5-5", Some("none"));
+        let request = claude::call(
+            &client,
+            "invalid-key",
+            "claude-haiku-5-5",
+            &choice,
+            "sys",
+            Content::Text("hi"),
+        );
+        let limits = Limits {
+            first_token: Duration::from_secs(30),
+            stall: Duration::from_secs(30),
+        };
+        let result = sse::run(
+            request,
+            &CancellationToken::new(),
+            limits,
+            claude::parse_event,
+            |_| {},
+        )
+        .await;
+        let err = result.err().unwrap();
+        println!("claude bad key: {err:?} -> {}", err.user_message());
+        assert!(matches!(err, ProviderError::Http(401, _)));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_deepseek_image() {
+        // 1x1 white PNG: checks only whether the API takes an image.
+        const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC";
+        let client = reqwest::Client::new();
+        let choice = ModelChoice::new("deepseek/deepseek-flash", Some("none"));
+        let limits = Limits {
+            first_token: Duration::from_secs(30),
+            stall: Duration::from_secs(30),
+        };
+        let mut out = String::new();
+        let result = stream(
+            &client,
+            &choice,
+            "Describe the image in one word.",
+            Content::Image(PNG),
+            &CancellationToken::new(),
+            limits,
+            |d| out.push_str(d),
+        )
+        .await;
+        println!("deepseek image: {:?} -> {out}", result.as_ref().err());
+    }
+
+    const SOURCE: &str = "The village is under attack by monsters.";
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_openrouter() {
+        let (out, _) = translate("openrouter/tencent/hy4-flash", Some("none"), SOURCE)
+            .await
+            .unwrap();
+        assert!(out.contains("마을"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_deepseek() {
+        let (out, _) = translate("deepseek/deepseek-flash", Some("none"), SOURCE)
+            .await
+            .unwrap();
+        assert!(out.contains("마을"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_claude() {
+        match translate("claude/claude-haiku-5-5", Some("none"), SOURCE).await {
+            Err(ProviderError::NoKey(_)) => {
+                println!("claude: no key in Credential Manager, skipped")
+            }
+            other => assert!(other.unwrap().0.contains("마을")),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_codex() {
+        let model = std::env::var("QT_CODEX_MODEL").unwrap_or_else(|_| "codex/gpt-6-luna".into());
+        let (out, _) = translate(&model, Some("low"), SOURCE).await.unwrap();
+        assert!(out.contains("마을"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_cancel_codex() {
+        let client = reqwest::Client::new();
+        let choice = ModelChoice::new("codex/gpt-6-luna", Some("low"));
+        let cancel = CancellationToken::new();
+        let limits = Limits {
+            first_token: Duration::from_secs(30),
+            stall: Duration::from_secs(30),
+        };
+        let trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            trigger.cancel();
+        });
+        let started = std::time::Instant::now();
+        let result = stream(
+            &client,
+            &choice,
+            "Translate into Korean.",
+            Content::Text(SOURCE),
+            &cancel,
+            limits,
+            |_| {},
+        )
+        .await;
+        println!(
+            "cancel after {}ms: {:?}",
+            started.elapsed().as_millis(),
+            result.as_ref().err()
+        );
+        assert_eq!(result.err(), Some(ProviderError::Cancelled));
+    }
+}

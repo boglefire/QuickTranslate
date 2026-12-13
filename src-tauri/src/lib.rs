@@ -1,5 +1,7 @@
 mod capture;
+mod claude;
 mod clipboard;
+mod codex;
 mod engine;
 mod hotkey;
 mod lang;
@@ -7,8 +9,10 @@ mod logger;
 mod openrouter;
 mod overlay;
 mod popup;
+mod provider;
 mod secrets;
 mod settings;
+mod sse;
 mod win;
 
 use engine::Engine;
@@ -228,7 +232,10 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "translate" => translate_clipboard_now(app),
-            "quit" => app.exit(0),
+            "quit" => {
+                codex::shutdown();
+                app.exit(0)
+            }
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {

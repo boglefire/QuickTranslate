@@ -1,10 +1,10 @@
 //! Runs translation jobs: queueing, provider calls, fallback, cache.
 
 use crate::capture::{PngImage, Region};
-use crate::openrouter::{self, ProviderError};
 use crate::popup::{PopupView, Popups};
+use crate::provider::{self, Content, Limits, Provider, ProviderError};
 use crate::settings::{ModelChoice, Settings};
-use crate::{lang, logger, secrets};
+use crate::{codex, lang, logger};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -46,7 +46,8 @@ impl Engine {
         }
     }
 
-    /// Open the HTTPS connection ahead of the request (cheap HEAD, result ignored).
+    /// Get the primary model's provider ready ahead of the request: open its
+    /// HTTPS connection (cheap HEAD, result ignored), or start Codex.
     pub fn warm_up(&self) {
         {
             let mut last = self.last_warm.lock().unwrap();
@@ -55,23 +56,23 @@ impl Engine {
             }
             *last = Some(Instant::now());
         }
+        let (provider, _) = Provider::of(&self.settings.lock().unwrap().primary.model);
         let client = self.client.clone();
         tauri::async_runtime::spawn(async move {
             let started = Instant::now();
-            let mode = std::env::var("QT_WARM").unwrap_or_else(|_| "head".into());
-            let request = match mode.as_str() {
-                "off" => return,
-                "get" => client.get(format!("{}/models/count", openrouter::BASE)),
-                _ => client.head(format!("{}/models", openrouter::BASE)),
+            let Some(url) = provider.warm_url() else {
+                codex::warm().await;
+                return;
             };
-            match request.send().await {
+            match client.head(url).send().await {
                 Ok(r) => logger::log(&format!(
-                    "warm {mode} status={} version={:?} ms={}",
+                    "warm {} status={} version={:?} ms={}",
+                    provider.label(),
                     r.status().as_u16(),
                     r.version(),
                     started.elapsed().as_millis()
                 )),
-                Err(e) => logger::log(&format!("warm {mode} failed: {e}")),
+                Err(e) => logger::log(&format!("warm {} failed: {e}", provider.label())),
             }
         });
     }
@@ -221,9 +222,9 @@ async fn run_job(
             )
         }
     };
-    let user_content = || match input {
-        Input::Text(text) => serde_json::Value::String(text.clone()),
-        Input::Image(image) => openrouter::image_content(&image.base64),
+    let content = match input {
+        Input::Text(text) => Content::Text(text),
+        Input::Image(image) => Content::Image(&image.base64),
     };
 
     let cache_key = |c: &ModelChoice| {
@@ -244,11 +245,6 @@ async fn run_job(
         logger::log(&format!("job={job} cache_hit"));
         return;
     }
-
-    let Some(key) = secrets::read(secrets::OPENROUTER) else {
-        fail(app, label, job, &ProviderError::NoKey.user_message());
-        return;
-    };
 
     let permit = tokio::select! {
         _ = cancel.cancelled() => return,
@@ -278,10 +274,6 @@ async fn run_job(
                 v.notice = Some(format!("폴백 · {reason}"));
             });
         }
-        if !choice.model.starts_with("openrouter/") {
-            last_error = Some(ProviderError::Stream("아직 연결되지 않은 제공자".into()));
-            continue;
-        }
         let attempt_started = Instant::now();
         logger::log(&format!(
             "job={job} attempt model={} effort={:?}",
@@ -289,15 +281,17 @@ async fn run_job(
         ));
         let mut first_seen = false;
         let mut output = String::new();
-        let result = openrouter::stream(
+        let limits = Limits {
+            first_token: Duration::from_secs(settings.first_token_timeout_s.max(1)),
+            stall: Duration::from_secs(settings.stall_timeout_s.max(1)),
+        };
+        let result = provider::stream(
             &engine.client,
-            &key,
             choice,
             &system,
-            user_content(),
+            content,
             cancel,
-            Duration::from_secs(settings.first_token_timeout_s.max(1)),
-            Duration::from_secs(settings.stall_timeout_s.max(1)),
+            limits,
             |delta| {
                 output.push_str(delta);
                 let first = (!first_seen).then(|| attempt_started.elapsed().as_millis() as u64);
@@ -315,10 +309,7 @@ async fn run_job(
         match result {
             Ok(done) => {
                 let total = attempt_started.elapsed().as_millis() as u64;
-                let shown_model = done
-                    .served_model
-                    .map(|m| format!("openrouter/{m}"))
-                    .unwrap_or_else(|| choice.model.clone());
+                let shown_model = done.served_model.unwrap_or_else(|| choice.model.clone());
                 popups.update(app, label, job, |v| {
                     v.status = "done".into();
                     v.total_ms = Some(total);
