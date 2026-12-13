@@ -61,8 +61,10 @@
       userResized = false;
       copied = false;
       followBottom = true;
-      setWidth = window.innerWidth;
-      setHeight = window.innerHeight;
+      // The app resets the window for a new job; that resize is not the user's.
+      lastProgrammaticResize = Date.now();
+      setWidth = 0;
+      setHeight = 0;
     }
     view = next;
     await tick();
@@ -77,8 +79,11 @@
     const chrome = window.innerHeight - article.clientHeight;
     // +2 absorbs sub-pixel line heights so no needless scrollbar appears.
     const wanted = Math.ceil(content.getBoundingClientRect().height + chrome) + 2;
-    const height = Math.min(MAX_AUTO_HEIGHT, Math.max(setHeight, wanted));
-    if (height > setHeight + 1) {
+    // Compare with the real window height, not a remembered one: the app may
+    // have reset the window since the last measurement.
+    const current = window.innerHeight;
+    const height = Math.min(MAX_AUTO_HEIGHT, wanted);
+    if (height > current + 1) {
       setHeight = height;
       setWidth = window.innerWidth;
       lastProgrammaticResize = Date.now();
@@ -127,10 +132,10 @@
     win.onResized(() => {
       // Resize events from our own setSize calls arrive late; only a size change
       // well after the last programmatic resize is the user's.
-      if (Date.now() - lastProgrammaticResize < 500) return;
+      if (Date.now() - lastProgrammaticResize < 800) return;
       const w = window.innerWidth;
       const h = window.innerHeight;
-      if (Math.abs(w - setWidth) > 2 || Math.abs(h - setHeight) > 2) userResized = true;
+      if (setHeight && (Math.abs(w - setWidth) > 2 || Math.abs(h - setHeight) > 2)) userResized = true;
     });
     const timer = setInterval(() => (now = Date.now()), 100);
     return () => clearInterval(timer);

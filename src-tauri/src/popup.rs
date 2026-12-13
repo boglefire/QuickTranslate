@@ -70,6 +70,9 @@ impl Popups {
             .visible(false)
             .additional_browser_args(BROWSER_ARGS)
             .build()?;
+        if let Some(window) = app.get_webview_window(&label) {
+            disable_transitions(&window);
+        }
         self.slots.lock().unwrap().push(Slot {
             label: label.clone(),
             visible: false,
@@ -129,11 +132,13 @@ impl Popups {
             };
             was_visible
         };
+        // Reset size and position before the page hears about the new job, so it
+        // measures the reset window rather than the previous translation's size.
+        if !was_visible && let Some(window) = app.get_webview_window(&label) {
+            place_near_cursor(&window);
+        }
         self.emit(app, &label);
         if let Some(window) = app.get_webview_window(&label) {
-            if !was_visible {
-                place_near_cursor(&window);
-            }
             show_without_focus(&window);
         }
         Ok(label)
@@ -274,6 +279,28 @@ fn show_without_focus(window: &tauri::WebviewWindow) {
 
 /// Windows are shown with raw ShowWindow (to avoid stealing focus), so Tauri
 /// still thinks they are hidden and its own hide() is a no-op. Hide the same way.
+/// Turn off the Windows open/close fade so the popup appears and disappears at once.
+#[cfg(windows)]
+fn disable_transitions(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
+    use windows::core::BOOL;
+    if let Ok(handle) = window.hwnd() {
+        let disabled = BOOL::from(true);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                HWND(handle.0),
+                DWMWA_TRANSITIONS_FORCEDISABLED,
+                &disabled as *const BOOL as *const _,
+                std::mem::size_of::<BOOL>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn disable_transitions(_window: &tauri::WebviewWindow) {}
+
 #[cfg(windows)]
 fn hide_window(window: &tauri::WebviewWindow) {
     use windows::Win32::Foundation::HWND;
