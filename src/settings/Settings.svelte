@@ -181,9 +181,9 @@
           <div class="segmented" role="group" aria-label="{label} effort">
             <button
               aria-pressed={choice.effort === null}
-              title="모델 기본값(괄호 안)으로"
+              title="지원하는 단계 중 가장 낮은 단계(괄호 안)로: 번역이 가장 빠릅니다"
               onclick={() => (choice.effort = null)}
-              >기본{model?.default_effort ? `(${effortLabel(model.default_effort, model.effort_toggle)})` : ""}</button
+              >기본{model?.efforts.length ? `(${effortLabel(model.efforts[0], model.effort_toggle)})` : ""}</button
             >
             {#each options as effort (effort)}
               {@const unsupported = !!model && !model.efforts.includes(effort)}

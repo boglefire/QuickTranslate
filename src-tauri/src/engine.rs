@@ -163,7 +163,7 @@ fn start(app: &AppHandle, input: Input, anchor: Option<Region>) {
         target_label,
         image: matches!(input, Input::Image(_)),
         model: settings.primary.model.clone(),
-        effort: settings.primary.effort.clone(),
+        effort: crate::models::effective(&settings.primary).effort,
         started_at_ms: now_unix_ms(),
         font_size: settings.font_size,
         line_height: settings.line_height,
@@ -292,7 +292,7 @@ async fn run_job(
             let first = attempts[0].clone();
             popups.update(app, label, job, |v| {
                 v.model = first.model.clone();
-                v.effort = first.effort.clone();
+                v.effort = crate::models::effective(&first).effort;
                 v.notice = Some("이미지를 못 읽는 모델을 건너뜀".into());
             });
         }
@@ -309,7 +309,7 @@ async fn run_job(
                 v.status = "waiting".into();
                 v.text.clear();
                 v.model = choice.model.clone();
-                v.effort = choice.effort.clone();
+                v.effort = crate::models::effective(choice).effort;
                 v.first_ms = None;
                 v.notice = Some(format!("폴백 · {reason}"));
             });

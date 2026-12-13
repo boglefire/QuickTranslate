@@ -88,8 +88,8 @@ pub fn lookup(id: &str) -> Option<ModelInfo> {
 }
 
 /// The choice as sent, so that what the settings show is what is used:
-/// - "기본" effort sends the default shown next to it (for Claude that value
-///   comes from OpenRouter, so leaving it unsent could differ);
+/// - "기본" effort sends the lowest effort the model takes (fastest for
+///   translating), as shown next to it;
 /// - an empty temperature/top_p takes the model maker's published value when
 ///   there is one (otherwise it stays unsent).
 pub fn effective(choice: &crate::settings::ModelChoice) -> crate::settings::ModelChoice {
@@ -103,10 +103,9 @@ pub fn effective(choice: &crate::settings::ModelChoice) -> crate::settings::Mode
                 .flatten()
         };
         if out.effort.as_deref().is_none_or(str::is_empty)
-            && let Some(effort) = &info.default_effort
-            && info.efforts.contains(effort)
+            && let Some(lowest) = info.efforts.first()
         {
-            out.effort = Some(effort.clone());
+            out.effort = Some(lowest.clone());
         }
         if out.temperature.is_none() {
             out.temperature = default("temperature");
@@ -844,14 +843,14 @@ mod tests {
         }]);
         let choice = crate::settings::ModelChoice::new("openrouter/test/qwen", None);
         let sent = effective(&choice);
-        assert_eq!(sent.effort.as_deref(), Some("high"));
+        assert_eq!(sent.effort.as_deref(), Some("none"));
         assert_eq!(sent.temperature, Some(1.0));
         assert_eq!(sent.top_p, Some(0.95));
         // What the user set wins.
-        let mut mine = crate::settings::ModelChoice::new("openrouter/test/qwen", Some("none"));
+        let mut mine = crate::settings::ModelChoice::new("openrouter/test/qwen", Some("high"));
         mine.temperature = Some(0.3);
         let sent = effective(&mine);
-        assert_eq!(sent.effort.as_deref(), Some("none"));
+        assert_eq!(sent.effort.as_deref(), Some("high"));
         assert_eq!(sent.temperature, Some(0.3));
         assert_eq!(sent.top_p, Some(0.95));
     }
