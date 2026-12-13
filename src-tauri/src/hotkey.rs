@@ -15,12 +15,26 @@ pub enum HotkeyEvent {
     DoubleCopy,
     /// A mouse button went down at this physical screen point.
     MouseDown(i32, i32),
+    /// Esc right after a popup appeared: close that popup.
+    EscapePopup,
 }
 
 static SENDER: OnceLock<Sender<HotkeyEvent>> = OnceLock::new();
 static INTERVAL_MS: AtomicU64 = AtomicU64::new(800);
 static LAST_COPY_MS: AtomicU64 = AtomicU64::new(0);
 static C_DOWN: AtomicBool = AtomicBool::new(false);
+/// Set when a popup appears. Popups never take focus, so Esc would reach the
+/// app underneath; while armed, the first Esc closes the new popup instead.
+/// Any mouse click disarms it, handing Esc back to the apps.
+static ESC_ARMED: AtomicBool = AtomicBool::new(false);
+
+pub fn arm_escape() {
+    ESC_ARMED.store(true, Ordering::SeqCst);
+}
+
+pub fn disarm_escape() {
+    ESC_ARMED.store(false, Ordering::SeqCst);
+}
 
 pub fn set_interval(ms: u64) {
     INTERVAL_MS.store(ms, Ordering::Relaxed);
@@ -83,9 +97,22 @@ unsafe extern "system" fn hook_proc(
         CallNextHookEx, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
     };
     const VK_C: u32 = 0x43;
+    const VK_ESCAPE: u32 = 0x1B;
 
     if code >= 0 {
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if info.vkCode == VK_ESCAPE
+            && (wparam.0 as u32 == WM_KEYDOWN)
+            && ESC_ARMED.load(Ordering::SeqCst)
+            && !crate::foreground_is_ours()
+        {
+            ESC_ARMED.store(false, Ordering::SeqCst);
+            if let Some(sender) = SENDER.get() {
+                let _ = sender.send(HotkeyEvent::EscapePopup);
+            }
+            // Swallow it: this Esc was meant for the popup, not the app below.
+            return windows::Win32::Foundation::LRESULT(1);
+        }
         if info.vkCode == VK_C {
             let message = wparam.0 as u32;
             if message == WM_KEYDOWN || message == WM_SYSKEYDOWN {
@@ -129,6 +156,7 @@ unsafe extern "system" fn mouse_proc(
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
         ) {
             let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+            ESC_ARMED.store(false, Ordering::SeqCst);
             if let Some(sender) = SENDER.get() {
                 let _ = sender.send(HotkeyEvent::MouseDown(info.pt.x, info.pt.y));
             }

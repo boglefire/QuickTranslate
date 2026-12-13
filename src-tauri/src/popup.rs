@@ -54,6 +54,8 @@ struct Slot {
 #[derive(Default)]
 pub struct Popups {
     slots: Mutex<Vec<Slot>>,
+    /// The popup that appeared most recently, for Esc.
+    last_shown: Mutex<Option<String>>,
     next_id: AtomicU32,
 }
 
@@ -170,6 +172,8 @@ impl Popups {
         if let Some(window) = app.get_webview_window(&label) {
             crate::win::show_no_activate(&window);
         }
+        *self.last_shown.lock().unwrap() = Some(label.clone());
+        crate::hotkey::arm_escape();
         Ok(label)
     }
 
@@ -216,6 +220,13 @@ impl Popups {
 
     pub fn close(&self, app: &AppHandle, label: &str) {
         {
+            let mut last = self.last_shown.lock().unwrap();
+            if last.as_deref() == Some(label) {
+                *last = None;
+                crate::hotkey::disarm_escape();
+            }
+        }
+        {
             let mut slots = self.slots.lock().unwrap();
             if let Some(slot) = slots.iter_mut().find(|s| s.label == label) {
                 if let Some(cancel) = slot.cancel.take() {
@@ -230,6 +241,14 @@ impl Popups {
             crate::win::hide(&window);
         }
         self.emit(app, label);
+    }
+
+    /// Esc pressed while the newest popup had not been clicked away from.
+    pub fn close_last_shown(&self, app: &AppHandle) {
+        let label = self.last_shown.lock().unwrap().take();
+        if let Some(label) = label {
+            self.close(app, &label);
+        }
     }
 
     /// Close every unpinned popup when a click lands outside all popups.

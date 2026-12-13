@@ -132,6 +132,12 @@ fn start_hotkey(app: &AppHandle, interval_ms: u64) {
                     hotkey::HotkeyEvent::DoubleCopy if foreground_is_ours() => {
                         logger::log("double copy inside popup ignored");
                     }
+                    hotkey::HotkeyEvent::EscapePopup => {
+                        let handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            handle.state::<Popups>().close_last_shown(&handle)
+                        });
+                    }
                     hotkey::HotkeyEvent::MouseDown(x, y) => {
                         let handle = app.clone();
                         let _ = app.run_on_main_thread(move || {
@@ -151,7 +157,7 @@ fn start_hotkey(app: &AppHandle, interval_ms: u64) {
 }
 
 #[cfg(windows)]
-fn foreground_is_ours() -> bool {
+pub(crate) fn foreground_is_ours() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
@@ -159,7 +165,7 @@ fn foreground_is_ours() -> bool {
 }
 
 #[cfg(not(windows))]
-fn foreground_is_ours() -> bool {
+pub(crate) fn foreground_is_ours() -> bool {
     false
 }
 

@@ -157,6 +157,7 @@
 {#if view}
   <main
     class="popup"
+    data-tauri-drag-region
     style:--size="{view.font_size}px"
     style:--leading={view.line_height}
   >
