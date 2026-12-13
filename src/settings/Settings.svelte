@@ -79,17 +79,15 @@
     if (!settings) return;
     const info = catalog.get(id);
     const previous = choiceFor(slot);
+    // Sampling values belong to a model, so a new model starts from its own
+    // defaults. The effort is kept when the new model takes it.
     const next: ModelChoice = {
       model: id,
       effort: previous?.effort ?? null,
-      temperature: previous?.temperature ?? null,
-      top_p: previous?.top_p ?? null,
+      temperature: null,
+      top_p: null,
     };
-    if (info) {
-      if (next.effort && !info.efforts.includes(next.effort)) next.effort = null;
-      if (!info.params.includes("temperature")) next.temperature = null;
-      if (!info.params.includes("top_p")) next.top_p = null;
-    }
+    if (info && next.effort && !info.efforts.includes(next.effort)) next.effort = null;
     if (slot === "image") settings.image_model = next;
     else settings[slot] = next;
     // The catalog may not know a model added since it was read.
@@ -183,8 +181,9 @@
           <div class="segmented" role="group" aria-label="{label} effort">
             <button
               aria-pressed={choice.effort === null}
-              title="제공자 기본값{model?.default_effort ? ` (${model.default_effort})` : ''}"
-              onclick={() => (choice.effort = null)}>기본</button
+              title="effort를 보내지 않고 모델 기본값으로"
+              onclick={() => (choice.effort = null)}
+              >기본{model?.default_effort ? `(${effortLabel(model.default_effort, model.effort_toggle)})` : ""}</button
             >
             {#each options as effort (effort)}
               {@const unsupported = !!model && !model.efforts.includes(effort)}

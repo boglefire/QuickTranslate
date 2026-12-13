@@ -236,9 +236,20 @@ pub fn from_claude(item: &Value) -> Option<ModelInfo> {
         image_input: supported("/capabilities/image_input/supported"),
         price_in,
         price_out,
+        default_effort: (!efforts.is_empty()).then(|| claude_default_effort(id).to_string()),
         efforts,
         ..ModelInfo::default()
     })
+}
+
+/// The effort a Claude model uses when none is sent (Anthropic's model docs):
+/// medium on Opus 5.5 and Haiku 5.5, high elsewhere.
+fn claude_default_effort(id: &str) -> &'static str {
+    if id.starts_with("claude-opus-5-5") || id.starts_with("claude-haiku-5-5") {
+        "medium"
+    } else {
+        "high"
+    }
 }
 
 /// The current Claude lineup, used until a Claude key is stored.

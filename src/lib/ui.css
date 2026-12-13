@@ -1,6 +1,9 @@
 /* Shared controls for the settings and model-picker windows. */
 
 .window {
+  /* Korean wraps between words, not inside them. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
   height: 100vh;
   display: flex;
   flex-direction: column;
@@ -96,7 +99,7 @@ input::placeholder {
 }
 
 input[type="number"] {
-  width: 76px;
+  width: 104px;
 }
 
 :focus-visible {
