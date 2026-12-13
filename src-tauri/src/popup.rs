@@ -11,9 +11,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tokio_util::sync::CancellationToken;
 
+use crate::capture::Region;
+
 /// Text popups need no GPU process; one renderer serves every popup.
 /// (Tauri's own defaults are kept in the --disable-features list.)
-const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
     --disable-gpu --renderer-process-limit=1";
 pub const VIEW_EVENT: &str = "qt://view";
 const INITIAL_WIDTH: f64 = 460.0;
@@ -26,6 +28,8 @@ pub struct PopupView {
     /// idle | waiting | streaming | done | error
     pub status: String,
     pub target_label: String,
+    /// The source is an image (the model chooses the direction).
+    pub image: bool,
     pub model: String,
     pub effort: Option<String>,
     pub text: String,
@@ -73,7 +77,7 @@ impl Popups {
             .additional_browser_args(BROWSER_ARGS)
             .build()?;
         if let Some(window) = app.get_webview_window(&label) {
-            disable_transitions(&window);
+            crate::win::disable_transitions(&window);
         }
         self.slots.lock().unwrap().push(Slot {
             label: label.clone(),
@@ -83,6 +87,22 @@ impl Popups {
             view: PopupView::default(),
         });
         Ok(label)
+    }
+
+    /// Keep every popup out of screen captures while a region is grabbed.
+    pub fn exclude_from_capture(&self, app: &AppHandle, exclude: bool) {
+        let labels: Vec<String> = self
+            .slots
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.label.clone())
+            .collect();
+        for label in labels {
+            if let Some(window) = app.get_webview_window(&label) {
+                crate::win::exclude_from_capture(&window, exclude);
+            }
+        }
     }
 
     /// Keep one hidden, already-loaded window ready.
@@ -101,6 +121,7 @@ impl Popups {
         job: u64,
         cancel: CancellationToken,
         base_view: PopupView,
+        anchor: Option<Region>,
     ) -> tauri::Result<String> {
         let reuse = {
             let slots = self.slots.lock().unwrap();
@@ -137,11 +158,14 @@ impl Popups {
         // Reset size and position before the page hears about the new job, so it
         // measures the reset window rather than the previous translation's size.
         if !was_visible && let Some(window) = app.get_webview_window(&label) {
-            place_near_cursor(&window);
+            match anchor {
+                Some(region) => place_near_region(&window, region),
+                None => place_near_cursor(&window),
+            }
         }
         self.emit(app, &label);
         if let Some(window) = app.get_webview_window(&label) {
-            show_without_focus(&window);
+            crate::win::show_no_activate(&window);
         }
         Ok(label)
     }
@@ -200,7 +224,7 @@ impl Popups {
             }
         }
         if let Some(window) = app.get_webview_window(label) {
-            hide_window(&window);
+            crate::win::hide(&window);
         }
         self.emit(app, label);
     }
@@ -224,6 +248,38 @@ impl Popups {
         };
         labels.iter().for_each(|label| self.emit(app, label));
     }
+}
+
+/// Put a region translation beside the region: below it, else to its right,
+/// else to its left, so the popup does not cover the text it translates.
+fn place_near_region(window: &tauri::WebviewWindow, region: Region) {
+    let _ = window.set_size(tauri::LogicalSize::new(INITIAL_WIDTH, INITIAL_HEIGHT));
+    let center_x = region.x + region.width / 2;
+    let center_y = region.y + region.height / 2;
+    let Ok(Some(monitor)) = window.monitor_from_point(center_x as f64, center_y as f64) else {
+        place_near_cursor(window);
+        return;
+    };
+    let scale = monitor.scale_factor();
+    let area = monitor.work_area();
+    let width = (INITIAL_WIDTH * scale) as i32;
+    let height = (MAX_AUTO_HEIGHT * scale) as i32;
+    let gap = (10.0 * scale) as i32;
+    let (left, top) = (area.position.x, area.position.y);
+    let (right, bottom) = (left + area.size.width as i32, top + area.size.height as i32);
+    let clamp_x = |x: i32| x.min(right - width).max(left);
+    let clamp_y = |y: i32| y.min(bottom - height).max(top);
+    let below = region.y + region.height + gap;
+    let (x, y) = if below + height <= bottom {
+        (clamp_x(region.x), below)
+    } else if region.x + region.width + gap + width <= right {
+        (region.x + region.width + gap, clamp_y(region.y))
+    } else if region.x - gap - width >= left {
+        (region.x - gap - width, clamp_y(region.y))
+    } else {
+        (clamp_x(region.x), clamp_y(below))
+    };
+    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
 fn place_near_cursor(window: &tauri::WebviewWindow) {
@@ -250,79 +306,4 @@ fn place_near_cursor(window: &tauri::WebviewWindow) {
         y = (bottom - height).max(top);
     }
     let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
-}
-
-#[cfg(windows)]
-fn show_without_focus(window: &tauri::WebviewWindow) {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-        ShowWindow,
-    };
-    match window.hwnd() {
-        Ok(handle) => unsafe {
-            let hwnd = HWND(handle.0);
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
-        },
-        Err(_) => {
-            let _ = window.show();
-        }
-    }
-}
-
-/// Windows are shown with raw ShowWindow (to avoid stealing focus), so Tauri
-/// still thinks they are hidden and its own hide() is a no-op. Hide the same way.
-/// Turn off the Windows open/close fade so the popup appears and disappears at once.
-#[cfg(windows)]
-fn disable_transitions(window: &tauri::WebviewWindow) {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Dwm::{DWMWA_TRANSITIONS_FORCEDISABLED, DwmSetWindowAttribute};
-    use windows::core::BOOL;
-    if let Ok(handle) = window.hwnd() {
-        let disabled = BOOL::from(true);
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                HWND(handle.0),
-                DWMWA_TRANSITIONS_FORCEDISABLED,
-                &disabled as *const BOOL as *const _,
-                std::mem::size_of::<BOOL>() as u32,
-            );
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn disable_transitions(_window: &tauri::WebviewWindow) {}
-
-#[cfg(windows)]
-fn hide_window(window: &tauri::WebviewWindow) {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
-    match window.hwnd() {
-        Ok(handle) => unsafe {
-            let _ = ShowWindow(HWND(handle.0), SW_HIDE);
-        },
-        Err(_) => {
-            let _ = window.hide();
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn hide_window(window: &tauri::WebviewWindow) {
-    let _ = window.hide();
-}
-
-#[cfg(not(windows))]
-fn show_without_focus(window: &tauri::WebviewWindow) {
-    let _ = window.show();
 }

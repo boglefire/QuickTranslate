@@ -8,6 +8,7 @@
     job: number;
     status: "" | "idle" | "waiting" | "streaming" | "done" | "error";
     target_label: string;
+    image: boolean;
     model: string;
     effort: string | null;
     text: string;
@@ -45,7 +46,7 @@
 
   const meta = $derived.by(() => {
     if (!view || !view.model) return "";
-    const parts = [`→ ${view.target_label}`, shortModel(view.model)];
+    const parts = [view.image ? "이미지" : `→ ${view.target_label}`, shortModel(view.model)];
     if (view.effort) parts.push(view.effort);
     if (view.status === "done" && view.total_ms !== null) {
       parts.push(view.total_ms === 0 ? "캐시" : `${seconds(view.first_ms ?? 0)} / ${seconds(view.total_ms)}`);

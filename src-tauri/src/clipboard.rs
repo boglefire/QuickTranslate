@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 pub enum Captured {
     Text(String),
-    Image,
+    Image(crate::capture::Rgba),
     Empty,
 }
 
@@ -34,8 +34,12 @@ pub fn capture_after_copy(settle: Duration) -> Captured {
                         return Captured::Text(text.to_string());
                     }
                 }
-                if clipboard.get_image().is_ok() {
-                    return Captured::Image;
+                if let Ok(image) = clipboard.get_image() {
+                    return Captured::Image(crate::capture::Rgba {
+                        width: image.width as u32,
+                        height: image.height as u32,
+                        pixels: image.bytes.into_owned(),
+                    });
                 }
                 return Captured::Empty;
             }

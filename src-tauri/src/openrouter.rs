@@ -72,7 +72,16 @@ pub fn model_id(model: &str) -> &str {
     model.strip_prefix("openrouter/").unwrap_or(model)
 }
 
-pub fn build_body(choice: &ModelChoice, system: &str, user: &str) -> Value {
+/// User message content for an image: the PNG itself plus a one-line request.
+pub fn image_content(base64_png: &str) -> Value {
+    json!([
+        {"type": "text", "text": "Translate the text in this image."},
+        {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{base64_png}")}},
+    ])
+}
+
+/// `user` is the message content: a string for text, or `image_content(..)`.
+pub fn build_body(choice: &ModelChoice, system: &str, user: Value) -> Value {
     let mut body = json!({
         "model": model_id(&choice.model),
         "stream": true,
@@ -123,7 +132,7 @@ pub async fn stream(
     key: &str,
     choice: &ModelChoice,
     system: &str,
-    user: &str,
+    user: Value,
     cancel: &CancellationToken,
     first_token_timeout: Duration,
     stall_timeout: Duration,
@@ -275,13 +284,23 @@ mod tests {
             temperature: Some(1.0),
             top_p: None,
         };
-        let body = build_body(&choice, "sys", "hi");
+        let body = build_body(&choice, "sys", json!("hi"));
         assert_eq!(body["model"], "tencent/hy4-flash");
         assert_eq!(body["reasoning"]["effort"], "none");
         assert_eq!(body["reasoning"]["exclude"], true);
         assert_eq!(body["temperature"], 1.0);
         assert!(body.get("top_p").is_none());
         assert_eq!(body["provider"]["sort"], "latency");
+    }
+
+    #[test]
+    fn image_body_sends_png_data_url() {
+        let choice = ModelChoice::new("openrouter/x/y", None);
+        let body = build_body(&choice, "sys", image_content("AAAA"));
+        let parts = &body["messages"][1]["content"];
+        assert_eq!(parts[0]["type"], "text");
+        assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        assert!(body.get("reasoning").is_none());
     }
 
     #[test]

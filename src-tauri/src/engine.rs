@@ -1,5 +1,6 @@
 //! Runs translation jobs: queueing, provider calls, fallback, cache.
 
+use crate::capture::{PngImage, Region};
 use crate::openrouter::{self, ProviderError};
 use crate::popup::{PopupView, Popups};
 use crate::settings::{ModelChoice, Settings};
@@ -93,17 +94,61 @@ pub fn system_prompt(target: &str) -> String {
     )
 }
 
+/// Instructions for image translation. The model reads the image itself; the
+/// source language is unknown, so it picks the direction from what it sees.
+pub fn image_system_prompt(foreign: &str) -> String {
+    let foreign = lang::language_name(foreign);
+    format!(
+        "You are a professional translator. Read all the text in the image and translate it into Korean. \
+         If the text is already Korean, translate it into {foreign} instead. \
+         Japanese may be written vertically (top to bottom, right to left) and may carry ruby, \
+         the small reading aids beside kanji: use ruby only to understand the reading and do not translate it separately. \
+         Follow the reading order of the original and keep its line breaks. \
+         Output only the translation, with no notes, quotes or explanations. \
+         If the image has no readable text, output exactly: (텍스트 없음)"
+    )
+}
+
+pub enum Input {
+    Text(String),
+    Image(PngImage),
+}
+
 /// Show a popup and translate `text` in it.
 pub fn translate_text(app: &AppHandle, text: String) {
+    start(app, Input::Text(text), None);
+}
+
+/// Show a popup (beside `anchor`, when given) and translate the image in it.
+pub fn translate_image(app: &AppHandle, image: PngImage, anchor: Option<Region>) {
+    start(app, Input::Image(image), anchor);
+}
+
+fn start(app: &AppHandle, input: Input, anchor: Option<Region>) {
     let engine = app.state::<Engine>();
     let popups = app.state::<Popups>();
-    let settings = engine.settings.lock().unwrap().clone();
+    let mut settings = engine.settings.lock().unwrap().clone();
     let job = engine.next_job.fetch_add(1, Ordering::Relaxed) + 1;
     let cancel = CancellationToken::new();
-    let target = lang::target_for(&text, &settings.foreign_language);
+    let (target, target_label) = match &input {
+        Input::Text(text) => {
+            let target = lang::target_for(text, &settings.foreign_language);
+            let label = lang::language_label(&target).to_string();
+            (target, label)
+        }
+        Input::Image(_) => {
+            // Image jobs run on the image model when one is set.
+            if let Some(image_model) = settings.image_model.clone() {
+                settings.primary = image_model;
+            }
+            // The model picks the direction from the image, so no target is shown.
+            ("ko".to_string(), String::new())
+        }
+    };
     let base = PopupView {
         status: "waiting".into(),
-        target_label: lang::language_label(&target).into(),
+        target_label,
+        image: matches!(input, Input::Image(_)),
         model: settings.primary.model.clone(),
         effort: settings.primary.effort.clone(),
         started_at_ms: now_unix_ms(),
@@ -117,6 +162,7 @@ pub fn translate_text(app: &AppHandle, text: String) {
         job,
         cancel.clone(),
         base,
+        anchor,
     ) {
         Ok(label) => label,
         Err(err) => {
@@ -126,7 +172,7 @@ pub fn translate_text(app: &AppHandle, text: String) {
     };
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        run_job(&app, &label, job, &text, &target, &settings, &cancel).await;
+        run_job(&app, &label, job, &input, &target, &settings, &cancel).await;
         app.state::<Popups>().ensure_spare(&app);
     });
 }
@@ -149,6 +195,7 @@ pub fn show_message(app: &AppHandle, message: &str) {
         job,
         CancellationToken::new(),
         view,
+        None,
     );
 }
 
@@ -156,7 +203,7 @@ async fn run_job(
     app: &AppHandle,
     label: &str,
     job: u64,
-    text: &str,
+    input: &Input,
     target: &str,
     settings: &Settings,
     cancel: &CancellationToken,
@@ -164,12 +211,38 @@ async fn run_job(
     let engine = app.state::<Engine>();
     let popups = app.state::<Popups>();
     let started = Instant::now();
-    let chars = text.chars().count();
-    logger::log(&format!("job={job} queued chars={chars} target={target}"));
+    let (system, source_key) = match input {
+        Input::Text(text) => {
+            logger::log(&format!(
+                "job={job} queued chars={} target={target}",
+                text.chars().count()
+            ));
+            (system_prompt(target), format!("text|{target}|{text}"))
+        }
+        Input::Image(image) => {
+            logger::log(&format!(
+                "job={job} queued image={}x{} png_b64={}",
+                image.width,
+                image.height,
+                image.base64.len()
+            ));
+            (
+                image_system_prompt(&settings.foreign_language),
+                format!(
+                    "image|{}|{:x}",
+                    settings.foreign_language, image.fingerprint
+                ),
+            )
+        }
+    };
+    let user_content = || match input {
+        Input::Text(text) => serde_json::Value::String(text.clone()),
+        Input::Image(image) => openrouter::image_content(&image.base64),
+    };
 
     let cache_key = |c: &ModelChoice| {
         format!(
-            "{}|{:?}|{:?}|{:?}|{target}|{text}",
+            "{}|{:?}|{:?}|{:?}|{source_key}",
             c.model, c.effort, c.temperature, c.top_p
         )
     };
@@ -203,7 +276,6 @@ async fn run_job(
         attempts.push(fallback.clone());
     }
 
-    let system = system_prompt(target);
     let mut last_error: Option<ProviderError> = None;
     for (index, choice) in attempts.iter().enumerate() {
         if index > 0 {
@@ -236,7 +308,7 @@ async fn run_job(
             &key,
             choice,
             &system,
-            text,
+            user_content(),
             cancel,
             Duration::from_secs(settings.first_token_timeout_s.max(1)),
             Duration::from_secs(settings.stall_timeout_s.max(1)),

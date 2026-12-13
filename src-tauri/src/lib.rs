@@ -1,14 +1,18 @@
+mod capture;
 mod clipboard;
 mod engine;
 mod hotkey;
 mod lang;
 mod logger;
 mod openrouter;
+mod overlay;
 mod popup;
 mod secrets;
 mod settings;
+mod win;
 
 use engine::Engine;
+use overlay::Overlays;
 use popup::{PopupView, Popups};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -59,6 +63,24 @@ fn set_font_size(
     popups.set_font(&app, size);
 }
 
+#[tauri::command]
+fn overlay_select(
+    window: WebviewWindow,
+    app: AppHandle,
+    overlays: tauri::State<Overlays>,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+) {
+    overlays.select(&app, &window, [x1, y1, x2, y2]);
+}
+
+#[tauri::command]
+fn overlay_cancel(app: AppHandle, overlays: tauri::State<Overlays>) {
+    overlays.cancel(&app);
+}
+
 fn translate_clipboard_now(app: &AppHandle) {
     let app = app.clone();
     std::thread::spawn(move || {
@@ -70,15 +92,23 @@ fn translate_clipboard_now(app: &AppHandle) {
 fn deliver(app: &AppHandle, captured: clipboard::Captured) {
     let kind = match &captured {
         clipboard::Captured::Text(_) => "text",
-        clipboard::Captured::Image => "image",
+        clipboard::Captured::Image(_) => "image",
         clipboard::Captured::Empty => "empty",
     };
     logger::log(&format!("clipboard captured={kind}"));
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || match captured {
         clipboard::Captured::Text(text) => engine::translate_text(&handle, text),
-        clipboard::Captured::Image => {
-            engine::show_message(&handle, "이미지 번역은 다음 단계에서 연결됩니다.")
+        clipboard::Captured::Image(rgba) => {
+            // PNG encoding of a large screenshot takes a moment; keep it off the UI thread.
+            std::thread::spawn(move || match capture::encode(&rgba) {
+                Ok(image) => {
+                    let app = handle.clone();
+                    let _ = handle
+                        .run_on_main_thread(move || engine::translate_image(&app, image, None));
+                }
+                Err(err) => logger::log(&format!("clipboard image encode failed: {err}")),
+            });
         }
         clipboard::Captured::Empty => {}
     });
@@ -125,6 +155,52 @@ fn foreground_is_ours() -> bool {
     false
 }
 
+/// Region and repeat-region hotkeys (RegisterHotKey via the global-shortcut plugin).
+fn register_shortcuts(app: &AppHandle) {
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+    let (region, repeat) = {
+        let settings = app.state::<Engine>().settings.lock().unwrap().clone();
+        (settings.region_hotkey, settings.repeat_hotkey)
+    };
+    let parse = |text: &str| -> Option<Shortcut> {
+        match text.parse::<Shortcut>() {
+            Ok(shortcut) => Some(shortcut),
+            Err(err) => {
+                logger::log(&format!("hotkey '{text}' invalid: {err}"));
+                None
+            }
+        }
+    };
+    let region_key = parse(&region);
+    let repeat_key = parse(&repeat);
+    let plugin = tauri_plugin_global_shortcut::Builder::new()
+        .with_handler(move |app, shortcut, event| {
+            if event.state() != ShortcutState::Pressed {
+                return;
+            }
+            if Some(*shortcut) == region_key {
+                app.state::<Engine>().warm_up();
+                app.state::<Overlays>().begin(app);
+            } else if Some(*shortcut) == repeat_key {
+                app.state::<Overlays>().repeat(app);
+            }
+        })
+        .build();
+    if let Err(err) = app.plugin(plugin) {
+        logger::log(&format!("global shortcut plugin failed: {err}"));
+        return;
+    }
+    for (name, key) in [(region.as_str(), region_key), (repeat.as_str(), repeat_key)] {
+        if let Some(key) = key {
+            match app.global_shortcut().register(key) {
+                Ok(()) => logger::log(&format!("hotkey {name} registered")),
+                // Usually another app already owns the combination.
+                Err(err) => logger::log(&format!("hotkey {name} not registered: {err}")),
+            }
+        }
+    }
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let translate = MenuItem::with_id(app, "translate", "클립보드 번역", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
@@ -156,12 +232,15 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
         .manage(Engine::new(settings))
         .manage(Popups::default())
+        .manage(Overlays::default())
         .invoke_handler(tauri::generate_handler![
             debug_log,
             popup_snapshot,
             popup_close,
             popup_set_pinned,
-            set_font_size
+            set_font_size,
+            overlay_select,
+            overlay_cancel
         ])
         .setup(move |app| {
             logger::log(&format!(
@@ -171,6 +250,8 @@ pub fn run() {
             let handle = app.handle().clone();
             build_tray(&handle)?;
             handle.state::<Popups>().ensure_spare(&handle);
+            handle.state::<Overlays>().prepare(&handle);
+            register_shortcuts(&handle);
             handle.state::<Engine>().warm_up();
             start_hotkey(&handle, interval);
             if let Ok(text) = std::env::var("QT_DEBUG_TEXT") {

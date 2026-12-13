@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "popup",
   "description": "Translation popup windows",
-  "windows": ["popup-*"],
+  "windows": ["popup-*", "overlay-*"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

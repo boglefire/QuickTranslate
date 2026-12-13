@@ -45,6 +45,12 @@ pub struct Settings {
     pub new_window_each_time: bool,
     pub font_size: f64,
     pub line_height: f64,
+    /// Model for image translation; None uses the primary model.
+    pub image_model: Option<ModelChoice>,
+    /// Drag a screen region and translate it.
+    pub region_hotkey: String,
+    /// Translate the last region again without dragging.
+    pub repeat_hotkey: String,
 }
 
 impl Default for Settings {
@@ -60,6 +66,9 @@ impl Default for Settings {
             new_window_each_time: false,
             font_size: 16.0,
             line_height: 1.6,
+            image_model: None,
+            region_hotkey: "Ctrl+Shift+X".into(),
+            repeat_hotkey: "Ctrl+Shift+R".into(),
         }
     }
 }
