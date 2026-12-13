@@ -153,7 +153,7 @@
             {#if info}· {info.image_input ? "텍스트·이미지" : "텍스트"} · {pricePair(info)}{/if}
           </span>
         {:else}
-          <span class="model-name muted">{slot === "image" ? "기본 모델 사용" : "없음"}</span>
+          <span class="model-name empty">{slot === "image" ? "기본 모델 사용" : "없음"}</span>
         {/if}
         <svg class="chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5l4.5 4.5L6 12.5" /></svg>
       </button>
@@ -181,22 +181,21 @@
           <div class="segmented" role="group" aria-label="{label} effort">
             {#each options as effort (effort)}
               {@const unsupported = !!model && !model.efforts.includes(effort)}
-              {@const modelDefault = model?.default_effort === effort}
               <!-- Nothing chosen: the lowest level the model takes is used. -->
               <button
                 class:unsupported
-                class:model-default={modelDefault}
                 aria-pressed={choice.effort === effort ||
                   (choice.effort === null && !!model && effort === model.efforts[0])}
-                title={unsupported
-                  ? "이 모델이 지원하지 않는 값"
-                  : modelDefault
-                    ? "점: 모델이 정한 기본값"
-                    : undefined}
+                title={unsupported ? "이 모델이 지원하지 않는 값" : undefined}
                 onclick={() => (choice.effort = effort)}>{effortLabel(effort, !!model?.effort_toggle)}</button
               >
             {/each}
           </div>
+          {#if model?.default_effort && model.efforts.includes(model.default_effort)}
+            <span class="model-default" title="effort를 보내지 않을 때 모델이 쓰는 값"
+              >모델 기본 {effortLabel(model.default_effort, model.effort_toggle)}</span
+            >
+          {/if}
         {/if}
       </div>
     </div>
@@ -525,6 +524,20 @@
     font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* One line only: centred like the chevron. */
+  .model-name.empty {
+    grid-row: 1 / 3;
+    align-self: center;
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  .model-default {
+    font-size: 12px;
+    color: var(--muted);
     white-space: nowrap;
   }
 
