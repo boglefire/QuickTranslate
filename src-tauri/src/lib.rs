@@ -1,3 +1,4 @@
+mod autostart;
 mod capture;
 mod claude;
 mod clipboard;
@@ -16,6 +17,7 @@ mod secrets;
 mod settings;
 mod settings_io;
 mod sse;
+mod updater;
 mod win;
 mod windows_ui;
 
@@ -65,6 +67,117 @@ fn compare_run(
         window.label(),
         settings::ModelChoice::new(&model, effort.as_deref()),
     )
+}
+
+/// The tray's update item, relabelled when a newer version is found.
+struct UpdateItem(MenuItem<tauri::Wry>);
+
+pub(crate) fn set_update_label(app: &AppHandle, version: Option<&str>) {
+    if let Some(item) = app.try_state::<UpdateItem>() {
+        let text = match version {
+            Some(v) => format!("업데이트 설치 (v{v})"),
+            None => "업데이트 확인".to_string(),
+        };
+        let _ = item.0.set_text(text);
+    }
+}
+
+#[derive(serde::Serialize)]
+struct UpdateStatus {
+    current: String,
+    available: Option<String>,
+}
+
+#[tauri::command]
+fn update_status(updates: tauri::State<updater::Updates>) -> UpdateStatus {
+    UpdateStatus {
+        current: updater::current_version(),
+        available: updates
+            .available
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|r| r.version.clone()),
+    }
+}
+
+#[tauri::command]
+async fn update_check(app: AppHandle) -> Result<UpdateStatus, String> {
+    let found = updater::refresh(&app).await?;
+    Ok(UpdateStatus {
+        current: updater::current_version(),
+        available: found.map(|r| r.version),
+    })
+}
+
+/// Install the update found by the last check, then exit for the new EXE.
+#[tauri::command]
+async fn update_install(app: AppHandle) -> Result<(), String> {
+    let release = app
+        .state::<updater::Updates>()
+        .available
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or("설치할 업데이트가 없습니다")?;
+    updater::install(&app, &release).await?;
+    codex::shutdown();
+    app.exit(0);
+    Ok(())
+}
+
+/// Tray "업데이트": check, ask, install.
+fn update_from_tray(app: &AppHandle) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let say = |text: String, kind: MessageDialogKind| {
+            app.dialog()
+                .message(text)
+                .title("QuickTranslate 업데이트")
+                .kind(kind)
+                .show(|_| {});
+        };
+        let found = match updater::refresh(&app).await {
+            Ok(found) => found,
+            Err(err) => return say(err, MessageDialogKind::Error),
+        };
+        let Some(release) = found else {
+            return say(
+                format!("최신 버전입니다 ({}).", updater::current_version()),
+                MessageDialogKind::Info,
+            );
+        };
+        let question = app.clone();
+        let text = format!(
+            "QuickTranslate {}이(가) 나왔습니다 (지금 {}).\n받은 파일의 크기와 SHA-256을 확인한 뒤 바꾸고 다시 시작합니다.",
+            release.version,
+            updater::current_version()
+        );
+        let yes = tauri::async_runtime::spawn_blocking(move || {
+            question
+                .dialog()
+                .message(text)
+                .title("QuickTranslate 업데이트")
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "업데이트".into(),
+                    "나중에".into(),
+                ))
+                .blocking_show()
+        })
+        .await
+        .unwrap_or(false);
+        if !yes {
+            return;
+        }
+        match updater::install(&app, &release).await {
+            Ok(()) => {
+                codex::shutdown();
+                app.exit(0);
+            }
+            Err(err) => say(err, MessageDialogKind::Error),
+        }
+    });
 }
 
 #[tauri::command]
@@ -332,6 +445,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let region = MenuItem::with_id(app, "region", "영역 번역", true, None::<&str>)?;
     let recent = MenuItem::with_id(app, "history", "최근 번역", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "설정", true, None::<&str>)?;
+    let update = MenuItem::with_id(app, "update", "업데이트 확인", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
@@ -342,9 +456,11 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             &recent,
             &settings,
             &PredefinedMenuItem::separator(app)?,
+            &update,
             &quit,
         ],
     )?;
+    app.manage(UpdateItem(update.clone()));
     let mut builder = TrayIconBuilder::with_id("main")
         .tooltip("QuickTranslate 2")
         .menu(&menu)
@@ -362,6 +478,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             }
             "settings" => windows_ui::open_settings(app),
             "history" => windows_ui::open_history(app),
+            "update" => update_from_tray(app),
             "quit" => {
                 codex::shutdown();
                 app.exit(0)
@@ -377,7 +494,9 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    updater::wait_for_previous();
     let settings = settings::load();
+    let run_at_login = settings.run_at_login;
     let interval = settings.trigger_interval_ms;
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
@@ -388,6 +507,7 @@ pub fn run() {
         .manage(models::Models::default())
         .manage(history::History::default())
         .manage(settings_io::PendingImport::default())
+        .manage(updater::Updates::default())
         .manage(windows_ui::Shortcuts::default())
         .manage(windows_ui::PickerSlot::default())
         .invoke_handler(tauri::generate_handler![
@@ -401,6 +521,9 @@ pub fn run() {
             history_list,
             history_open,
             history_clear,
+            update_status,
+            update_check,
+            update_install,
             settings_io::settings_export,
             settings_io::settings_import_preview,
             settings_io::settings_import_apply,
@@ -444,6 +567,18 @@ pub fn run() {
                         .catalog(&client, false)
                         .await;
                     tokio::time::sleep(Duration::from_secs(3600)).await;
+                }
+            });
+            std::thread::spawn(move || autostart::apply(run_at_login));
+            // Look for a new version shortly after start, then every 6 hours.
+            let checker = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                loop {
+                    if let Err(err) = updater::refresh(&checker).await {
+                        logger::log(&format!("update check failed: {err}"));
+                    }
+                    tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
                 }
             });
             if std::env::var("QT_OPEN_SETTINGS").is_ok() {

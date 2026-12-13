@@ -296,6 +296,10 @@ pub fn apply_settings(app: &AppHandle, mut settings: Settings) -> Result<(), Str
     if settings.theme != current.theme {
         apply_theme(&app, &settings.theme);
     }
+    if settings.run_at_login != current.run_at_login {
+        let enabled = settings.run_at_login;
+        std::thread::spawn(move || crate::autostart::apply(enabled));
+    }
     engine.apply(settings);
     match hotkey_error {
         Some(err) => Err(err),

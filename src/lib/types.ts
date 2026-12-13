@@ -22,6 +22,8 @@ export type Settings = {
   repeat_hotkey: string;
   auto_copy: boolean;
   theme: "system" | "light" | "dark";
+  favorites: ModelChoice[];
+  run_at_login: boolean;
 };
 
 export type SettingsState = {

@@ -60,6 +60,8 @@ pub struct Settings {
     pub theme: String,
     /// Model + effort pairs starred in the comparison view.
     pub favorites: Vec<ModelChoice>,
+    /// Start with Windows (a shortcut in the Startup folder).
+    pub run_at_login: bool,
 }
 
 impl Default for Settings {
@@ -82,6 +84,7 @@ impl Default for Settings {
             auto_copy: false,
             theme: "system".into(),
             favorites: Vec::new(),
+            run_at_login: true,
         }
     }
 }

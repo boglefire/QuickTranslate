@@ -97,6 +97,35 @@
     }
   }
 
+  // ---- version / update ----
+  type UpdateStatus = { current: string; available: string | null };
+  let update = $state<UpdateStatus | null>(null);
+  let updateNote = $state("");
+
+  async function checkUpdate() {
+    busy = true;
+    updateNote = "확인 중…";
+    try {
+      update = await invoke<UpdateStatus>("update_check");
+      updateNote = update.available ? "" : "최신 버전입니다";
+    } catch (err) {
+      updateNote = String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function installUpdate() {
+    busy = true;
+    updateNote = "내려받는 중… 끝나면 다시 시작합니다";
+    try {
+      await invoke("update_install");
+    } catch (err) {
+      updateNote = String(err);
+      busy = false;
+    }
+  }
+
   async function loadCatalog(force = false) {
     const result = await invoke<Catalog>("models_catalog", { force });
     catalog = new Map(result.models.map((m) => [m.id, m]));
@@ -125,6 +154,7 @@
 
   onMount(() => {
     // Show the window only once names and values are filled in.
+    invoke<UpdateStatus>("update_status").then((status) => (update = status));
     Promise.allSettled([load(), loadCatalog()])
       .then(() => tick())
       .then(painted)
@@ -351,6 +381,16 @@
             {#if settings.theme === "system"}<span class="muted">Windows 설정을 따름</span>{/if}
           </div>
         </div>
+        <div class="row">
+          <span class="label">시작 시 실행</span>
+          <div class="control">
+            <div class="segmented" role="group" aria-label="Windows 시작 시 실행">
+              <button aria-pressed={settings.run_at_login} onclick={() => settings && (settings.run_at_login = true)}>켬</button>
+              <button aria-pressed={!settings.run_at_login} onclick={() => settings && (settings.run_at_login = false)}>끔</button>
+            </div>
+            <span class="muted">Windows에 로그인하면 트레이에서 시작</span>
+          </div>
+        </div>
       </section>
 
       <section>
@@ -554,6 +594,22 @@
             </div>
           </div>
         {/if}
+      </section>
+
+      <section>
+        <h2>버전</h2>
+        <div class="row">
+          <span class="label">QuickTranslate</span>
+          <div class="control io">
+            <span>{update?.current ?? ""}</span>
+            {#if update?.available}
+              <button class="link" onclick={installUpdate} disabled={busy}>{update.available}(으)로 업데이트</button>
+            {:else}
+              <button class="link" onclick={checkUpdate} disabled={busy}>업데이트 확인</button>
+            {/if}
+            {#if updateNote}<span class="muted">{updateNote}</span>{/if}
+          </div>
+        </div>
       </section>
     </div>
   {/if}
