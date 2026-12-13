@@ -467,11 +467,13 @@
     border-left: 1px solid var(--line);
   }
 
+  /* Fixed height: the hover buttons float over it, so nothing below moves. */
   .pane-head {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 6px;
-    min-height: 26px;
+    height: 30px;
     padding-bottom: 4px;
     font-size: 12px;
     color: var(--muted);
@@ -491,10 +493,19 @@
     text-overflow: ellipsis;
   }
 
-  /* Hidden until hovered, so the model name gets the whole line. */
+  /* Hidden until hovered; laid over the end of the head line. */
   .pane-actions {
+    position: absolute;
+    top: 0;
+    right: 0;
     display: none;
     gap: 1px;
+    padding-left: 8px;
+    background: var(--bg);
+  }
+
+  .panes.split .pane:last-child .pane-actions {
+    right: 84px;
   }
 
   .pane:hover .pane-actions {
