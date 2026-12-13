@@ -53,3 +53,7 @@ export const LANGUAGES: [string, string][] = [
   ["es", "스페인어"],
   ["vi", "베트남어"],
 ];
+
+/** Resolves after the current content has been drawn on screen. */
+export const painted = () =>
+  new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));

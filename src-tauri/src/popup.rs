@@ -76,6 +76,7 @@ impl Popups {
             .resizable(true)
             .focused(false)
             .visible(false)
+            .initialization_script(crate::win::theme_script(&theme_setting(app)))
             .additional_browser_args(BROWSER_ARGS)
             .build()?;
         if let Some(window) = app.get_webview_window(&label) {
@@ -364,4 +365,13 @@ fn place_near_cursor(window: &tauri::WebviewWindow) {
         y = (bottom - height).max(top);
     }
     let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+}
+
+pub fn theme_setting(app: &AppHandle) -> String {
+    app.state::<crate::engine::Engine>()
+        .settings
+        .lock()
+        .unwrap()
+        .theme
+        .clone()
 }

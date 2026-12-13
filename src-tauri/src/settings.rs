@@ -56,6 +56,8 @@ pub struct Settings {
     pub repeat_hotkey: String,
     /// Copy each finished translation to the clipboard.
     pub auto_copy: bool,
+    /// "system" (follow Windows), "light" or "dark".
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -76,6 +78,7 @@ impl Default for Settings {
             region_hotkey: "Ctrl+Shift+X".into(),
             repeat_hotkey: "Ctrl+Shift+R".into(),
             auto_copy: false,
+            theme: "system".into(),
         }
     }
 }

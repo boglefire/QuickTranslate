@@ -164,3 +164,93 @@ pub fn apps_use_dark_theme() -> bool {
 pub fn apps_use_dark_theme() -> bool {
     false
 }
+
+/// The theme a setting resolves to now: "light" or "dark".
+pub fn resolved_theme(setting: &str) -> &'static str {
+    match setting {
+        "light" => "light",
+        "dark" => "dark",
+        _ if apps_use_dark_theme() => "dark",
+        _ => "light",
+    }
+}
+
+/// Runs before the page's own scripts so the first frame has the right theme.
+pub fn theme_script(setting: &str) -> String {
+    let forced = match setting {
+        "light" | "dark" => setting,
+        _ => "",
+    };
+    format!("window.__QT_THEME__ = {forced:?};")
+}
+
+/// Make a window fully see-through and click-through (`invisible`), or
+/// opaque and normal again. A webview keeps painting while it is shown this
+/// way, unlike a hidden one, so new content can be drawn before it is seen.
+#[cfg(windows)]
+pub fn set_invisible(window: &WebviewWindow, invisible: bool) {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW,
+        WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+    let Some(hwnd) = hwnd(window) else { return };
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if invisible {
+            let style = style | WS_EX_LAYERED.0 as isize | WS_EX_TRANSPARENT.0 as isize;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 0, LWA_ALPHA);
+        } else {
+            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            let style = style & !(WS_EX_LAYERED.0 as isize) & !(WS_EX_TRANSPARENT.0 as isize);
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_invisible(_window: &WebviewWindow, _invisible: bool) {}
+
+/// Show a normal (not always-on-top) window without activating it.
+#[cfg(windows)]
+pub fn show_plain(window: &WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
+    match hwnd(window) {
+        Some(hwnd) => unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        },
+        None => {
+            let _ = window.show();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_plain(window: &WebviewWindow) {
+    let _ = window.show();
+}
+
+/// Raise a normal window above the app's other windows.
+#[cfg(windows)]
+pub fn raise(window: &WebviewWindow) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_TOP, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
+    };
+    if let Some(hwnd) = hwnd(window) {
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn raise(_window: &WebviewWindow) {}

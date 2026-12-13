@@ -1,8 +1,9 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import "../lib/ui.css";
+  import { painted } from "../lib/format";
   import type { Catalog, ModelChoice, ModelInfo, Settings, SettingsState, Slot } from "../lib/types";
   import { LANGUAGES, effortLabel, pricePair, providerId, providerOf, shortName } from "../lib/format";
   import HotkeyInput from "./HotkeyInput.svelte";
@@ -57,8 +58,11 @@
   });
 
   onMount(() => {
-    load();
-    loadCatalog();
+    // Show the window only once names and values are filled in.
+    Promise.allSettled([load(), loadCatalog()])
+      .then(() => tick())
+      .then(painted)
+      .then(() => invoke("window_ready"));
     const unlisten = listen<{ slot: Slot; id: string }>("qt://model-picked", (event) => {
       choose(event.payload.slot, event.payload.id);
     });
@@ -257,6 +261,24 @@
         <div class="row">
           <span class="label">같은 영역 다시</span>
           <div class="control"><HotkeyInput bind:value={settings.repeat_hotkey} /></div>
+        </div>
+      </section>
+
+      <section>
+        <h2>화면</h2>
+        <div class="row">
+          <span class="label">테마</span>
+          <div class="control">
+            <div class="segmented" role="group" aria-label="테마">
+              {#each [["system", "시스템"], ["light", "라이트"], ["dark", "다크"]] as [value, name] (value)}
+                <button
+                  aria-pressed={settings.theme === value}
+                  onclick={() => settings && (settings.theme = value as Settings["theme"])}>{name}</button
+                >
+              {/each}
+            </div>
+            {#if settings.theme === "system"}<span class="muted">Windows 설정을 따름</span>{/if}
+          </div>
         </div>
       </section>
 

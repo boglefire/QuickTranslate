@@ -12,8 +12,9 @@
   --font: "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", "Yu Gothic UI", sans-serif;
 }
 
+/* Dark: when Windows is dark (unless light is chosen), or when dark is chosen. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     --bg: #232325;
     --fg: #ececec;
     --muted: #8e8e93;
@@ -24,6 +25,23 @@
     --danger: #fb923c;
     --selection: rgba(126, 170, 255, 0.28);
   }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #232325;
+  --fg: #ececec;
+  --muted: #8e8e93;
+  --faint: rgba(255, 255, 255, 0.05);
+  --hover: rgba(255, 255, 255, 0.08);
+  --line: rgba(255, 255, 255, 0.14);
+  --accent: #7eaaff;
+  --danger: #fb923c;
+  --selection: rgba(126, 170, 255, 0.28);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
 }
 
 * {

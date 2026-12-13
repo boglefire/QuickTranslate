@@ -21,6 +21,7 @@ export type Settings = {
   region_hotkey: string;
   repeat_hotkey: string;
   auto_copy: boolean;
+  theme: "system" | "light" | "dark";
 };
 
 export type SettingsState = {

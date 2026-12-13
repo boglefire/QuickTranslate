@@ -280,7 +280,8 @@ pub fn run() {
             windows_ui::picker_open,
             windows_ui::picker_context,
             windows_ui::picker_choose,
-            windows_ui::shortcuts_pause
+            windows_ui::shortcuts_pause,
+            windows_ui::window_ready
         ])
         .setup(move |app| {
             logger::log(&format!(

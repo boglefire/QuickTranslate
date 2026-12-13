@@ -5,6 +5,7 @@
   import { onMount, tick, untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import "../lib/ui.css";
+  import { painted } from "../lib/format";
   import type { Catalog, ModelInfo, Speed } from "../lib/types";
   import { date, effortLabel, pricePair, providerId, shortName, tokens } from "../lib/format";
 
@@ -60,19 +61,51 @@
     fetchedAt = catalog.fetched_at;
     errors = catalog.errors;
     loading = false;
+  }
+
+  /** Fill in the speeds of the rows that will be on screen, briefly. */
+  async function speedsNearSelected() {
+    const index = Math.max(0, rows.findIndex((m) => m.id === selected));
+    const ids = rows
+      .slice(Math.max(0, index - 10), index + 11)
+      .filter((m) => m.provider === "OpenRouter" && !speeds.has(m.id))
+      .map((m) => m.id);
+    if (!ids.length) return;
+    const fetched = invoke<Speed[]>("models_speeds", { ids }).then((result) => {
+      for (const speed of result) speeds.set(speed.id, speed);
+    });
+    // Waiting longer than this would feel slower than seeing "…".
+    await Promise.race([fetched, new Promise((r) => setTimeout(r, 1200))]);
+  }
+
+  function resetFilters() {
+    query = "";
+    provider = "전체";
+    freeOnly = false;
+    effortOnly = false;
+    fastOnly = false;
+    maxPrice = "";
+    minContext = "";
+  }
+
+  /** Get everything for the current slot in place, then show the window. */
+  async function prepareAndShow(reloadCatalog: boolean) {
+    await loadContext();
+    if (reloadCatalog) await loadCatalog();
+    await speedsNearSelected();
     await tick();
     scrollToSelected();
+    await painted();
+    await invoke("window_ready");
+    document.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
   }
 
   onMount(() => {
-    loadContext().then(() => loadCatalog());
-    // Reopened for a (maybe different) slot: start from its current model.
-    const unlisten = listen("qt://picker-slot", async () => {
-      query = "";
-      await loadContext();
-      await tick();
-      scrollToSelected();
-      document.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+    prepareAndShow(true);
+    // Reopened (the window is kept hidden between uses), maybe for another slot.
+    const unlisten = listen("qt://picker-slot", () => {
+      resetFilters();
+      prepareAndShow(false);
     });
     return () => {
       unlisten.then((stop) => stop());

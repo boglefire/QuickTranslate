@@ -145,6 +145,7 @@ fn create_window(app: &AppHandle, label: &str) -> tauri::Result<()> {
         .resizable(false)
         .focused(false)
         .visible(false)
+        .initialization_script(crate::win::theme_script(&crate::popup::theme_setting(app)))
         .additional_browser_args(BROWSER_ARGS)
         .build()?;
     crate::win::disable_transitions(&window);
