@@ -507,13 +507,7 @@ async fn fetch_speed(client: &reqwest::Client, id: &str) -> Option<Speed> {
     if let Some(key) = crate::secrets::read(crate::secrets::OPENROUTER) {
         request = request.bearer_auth(key);
     }
-    let body: Value = request
-        .send()
-        .await
-        .ok()?
-        .json()
-        .await
-        .ok()?;
+    let body: Value = request.send().await.ok()?.json().await.ok()?;
     Some(summarize_endpoints(id, &body))
 }
 
@@ -619,9 +613,11 @@ mod tests {
     #[ignore]
     async fn live_speed() {
         let client = reqwest::Client::new();
-        for id in ["openrouter/tencent/hy4-flash", "openrouter/deepseek/deepseek-v4.1-flash-1017"] {
+        for id in [
+            "openrouter/tencent/hy4-flash",
+            "openrouter/deepseek/deepseek-v4.1-flash-1017",
+        ] {
             println!("{:?}", fetch_speed(&client, id).await);
         }
     }
-
 }

@@ -351,6 +351,63 @@ mod live {
         }
     }
 
+    /// Each Claude family with the efforts that take a different request shape.
+    #[tokio::test]
+    #[ignore]
+    async fn live_claude_matrix() {
+        for (model, effort) in [
+            ("claude/claude-haiku-5-5", None),
+            ("claude/claude-haiku-5-5", Some("none")),
+            ("claude/claude-haiku-5-5", Some("low")),
+            ("claude/claude-sonnet-5-5", Some("none")),
+            ("claude/claude-sonnet-5-5", Some("medium")),
+            ("claude/claude-opus-5-5", Some("none")),
+            ("claude/claude-opus-5-5", Some("low")),
+        ] {
+            let started = std::time::Instant::now();
+            match translate(model, effort, SOURCE).await {
+                Ok((text, first)) => println!(
+                    "{model} {effort:?}: first {first}ms total {}ms -> {}",
+                    started.elapsed().as_millis(),
+                    text.replace('\n', " ")
+                ),
+                Err(err) => println!("{model} {effort:?}: ERROR {err:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_claude_image() {
+        // A real screenshot: a short Japanese line rendered by the test script.
+        let png = std::fs::read(std::env::var("QT_TEST_PNG").unwrap()).unwrap();
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png);
+        let client = reqwest::Client::new();
+        let choice = ModelChoice::new("claude/claude-haiku-5-5", Some("none"));
+        let limits = Limits {
+            first_token: Duration::from_secs(30),
+            stall: Duration::from_secs(30),
+        };
+        let mut out = String::new();
+        let started = std::time::Instant::now();
+        let result = stream(
+            &client,
+            &choice,
+            &crate::engine::image_system_prompt("en"),
+            Content::Image(&b64),
+            &CancellationToken::new(),
+            limits,
+            |d| out.push_str(d),
+        )
+        .await;
+        println!(
+            "claude image: {:?} {}ms -> {out}",
+            result.as_ref().err(),
+            started.elapsed().as_millis()
+        );
+        assert!(result.is_ok());
+    }
+
     #[tokio::test]
     #[ignore]
     async fn live_codex() {
