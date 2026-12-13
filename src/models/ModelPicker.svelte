@@ -7,7 +7,7 @@
   import "../lib/ui.css";
   import { painted } from "../lib/format";
   import type { Catalog, ModelInfo, Speed } from "../lib/types";
-  import { date, effortLabel, pricePair, providerId, shortName, tokens } from "../lib/format";
+  import { date, effortLabel, pricePair, providerId, providerOf, shortName, tokens } from "../lib/format";
 
   type SortKey = "name" | "input" | "price" | "context" | "latency" | "throughput" | "effort" | "created";
 
@@ -31,7 +31,7 @@
   let selected = $state<string | null>(null);
 
   let query = $state("");
-  let provider = $state("전체");
+  let provider = $state("OpenRouter");
   let imageOnly = $state(false);
   let freeOnly = $state(false);
   let effortOnly = $state(false);
@@ -53,6 +53,8 @@
     selected = context.current;
     // The image slot needs a model that reads images.
     imageOnly = context.slot === "image";
+    // OpenRouter first; another provider's tab when the current model is there.
+    provider = context.current ? providerOf(context.current) : "OpenRouter";
   }
 
   async function loadCatalog(force = false) {
@@ -82,7 +84,7 @@
 
   function resetFilters() {
     query = "";
-    provider = "전체";
+    provider = "OpenRouter";
     freeOnly = false;
     effortOnly = false;
     fastOnly = false;

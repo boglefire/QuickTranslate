@@ -275,6 +275,28 @@ async fn run_job(
     if !fallback.model.trim().is_empty() && fallback.model != settings.primary.model {
         attempts.push(fallback.clone());
     }
+    if matches!(input, Input::Image(_)) {
+        // Only models that read images (unknown models are tried).
+        attempts.retain(|c| crate::models::lookup(&c.model).is_none_or(|m| m.image_input));
+        if attempts.is_empty() {
+            logger::log(&format!("job={job} no image model"));
+            fail(
+                app,
+                label,
+                job,
+                "이미지를 읽을 수 있는 모델이 없습니다. 설정에서 이미지 모델을 골라 주세요",
+            );
+            return;
+        }
+        if attempts[0].model != settings.primary.model {
+            let first = attempts[0].clone();
+            popups.update(app, label, job, |v| {
+                v.model = first.model.clone();
+                v.effort = first.effort.clone();
+                v.notice = Some("이미지를 못 읽는 모델을 건너뜀".into());
+            });
+        }
+    }
 
     let mut last_error: Option<ProviderError> = None;
     for (index, choice) in attempts.iter().enumerate() {

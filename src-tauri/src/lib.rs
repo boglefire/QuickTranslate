@@ -311,6 +311,13 @@ pub fn run() {
             if std::env::var("QT_OPEN_SETTINGS").is_ok() {
                 windows_ui::open_settings(&handle);
             }
+            if std::env::var("QT_DEBUG_CLIPBOARD").is_ok() {
+                let delayed = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    translate_clipboard_now(&delayed);
+                });
+            }
             if let Ok(text) = std::env::var("QT_DEBUG_TEXT") {
                 let delayed = handle.clone();
                 std::thread::spawn(move || {
