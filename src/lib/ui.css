@@ -46,6 +46,22 @@
   box-shadow: 0 0 0 1px var(--line);
 }
 
+/* A small dot under the model's own default level. */
+.segmented button.model-default {
+  position: relative;
+}
+.segmented button.model-default::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 4px;
+  height: 4px;
+  margin-left: -2px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+}
 .segmented button.unsupported {
   text-decoration: line-through;
 }

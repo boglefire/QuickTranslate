@@ -179,18 +179,20 @@
           <span class="muted">이 모델은 effort를 고를 수 없습니다</span>
         {:else}
           <div class="segmented" role="group" aria-label="{label} effort">
-            <button
-              aria-pressed={choice.effort === null}
-              title="지원하는 단계 중 가장 낮은 단계(괄호 안)로: 번역이 가장 빠릅니다"
-              onclick={() => (choice.effort = null)}
-              >기본{model?.efforts.length ? `(${effortLabel(model.efforts[0], model.effort_toggle)})` : ""}</button
-            >
             {#each options as effort (effort)}
               {@const unsupported = !!model && !model.efforts.includes(effort)}
+              {@const modelDefault = model?.default_effort === effort}
+              <!-- Nothing chosen: the lowest level the model takes is used. -->
               <button
                 class:unsupported
-                aria-pressed={choice.effort === effort}
-                title={unsupported ? "이 모델이 지원하지 않는 값" : undefined}
+                class:model-default={modelDefault}
+                aria-pressed={choice.effort === effort ||
+                  (choice.effort === null && !!model && effort === model.efforts[0])}
+                title={unsupported
+                  ? "이 모델이 지원하지 않는 값"
+                  : modelDefault
+                    ? "점: 모델이 정한 기본값"
+                    : undefined}
                 onclick={() => (choice.effort = effort)}>{effortLabel(effort, !!model?.effort_toggle)}</button
               >
             {/each}
