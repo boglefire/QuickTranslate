@@ -295,6 +295,19 @@ pub fn run() {
             register_shortcuts(&handle);
             handle.state::<Engine>().warm_up();
             start_hotkey(&handle, interval);
+            // Keep model facts (prices, efforts, defaults) current without
+            // opening the picker: refresh when the list is over 6 hours old.
+            let refresher = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let client = refresher.state::<Engine>().client.clone();
+                    refresher
+                        .state::<models::Models>()
+                        .catalog(&client, false)
+                        .await;
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                }
+            });
             if std::env::var("QT_OPEN_SETTINGS").is_ok() {
                 windows_ui::open_settings(&handle);
             }

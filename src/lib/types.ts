@@ -49,6 +49,7 @@ export type Catalog = {
   fetched_at: number;
   models: ModelInfo[];
   errors: string[];
+  missing_keys: string[];
 };
 
 export type Speed = {

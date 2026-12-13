@@ -181,7 +181,7 @@
           <div class="segmented" role="group" aria-label="{label} effort">
             <button
               aria-pressed={choice.effort === null}
-              title="effort를 보내지 않고 모델 기본값으로"
+              title="모델 기본값(괄호 안)으로"
               onclick={() => (choice.effort = null)}
               >기본{model?.default_effort ? `(${effortLabel(model.default_effort, model.effort_toggle)})` : ""}</button
             >
@@ -350,7 +350,7 @@
               <div class="control params">
                 {#each ["temperature", "top_p"] as param (param)}
                   {#if !info || info.params.includes(param)}
-                    {@const fallbackText = info?.param_defaults[param] !== undefined ? `기본 ${info.param_defaults[param]}` : "모델 기본"}
+                    {@const fallbackText = info?.param_defaults[param] !== undefined ? `자동(${info.param_defaults[param]})` : "자동"}
                     <label>
                       <span class="muted">{param}</span>
                       <input
@@ -373,7 +373,7 @@
             </div>
           {/if}
         {/each}
-        <p class="hint">비워 두면 보내지 않고 모델 기본값을 씁니다. 모델이 받지 않는 값은 칸이 나오지 않습니다.</p>
+        <p class="hint">비워 두면 자동입니다. 모델 제작사가 공개한 값이 있으면 그 값을, 없으면 값을 보내지 않아 모델 쪽 기본값을 씁니다. 모델이 받지 않는 값은 칸이 나오지 않습니다.</p>
         <div class="row">
           <span class="label">제한 시간</span>
           <div class="control params">

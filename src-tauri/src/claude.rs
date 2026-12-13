@@ -8,25 +8,22 @@ use serde_json::{Value, json};
 
 pub const URL: &str = "https://api.anthropic.com/v1/messages";
 const API_VERSION: &str = "2026-10-21";
-const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 /// Room for adaptive thinking plus a long translation.
 const MAX_TOKENS: u32 = 16000;
 
-/// Models that may decline a request on safety grounds and take the
-/// server-side `fallbacks` parameter: the API then re-runs the same request on
-/// a fallback model inside the same call.
-fn takes_server_fallback(id: &str) -> bool {
-    matches!(
-        id,
-        "claude-fable-5-2"
-            | "claude-fable-5-1"
-            | "claude-opus-5-5"
-            | "claude-opus-5"
-            | "claude-sonnet-5-5"
-    )
+pub fn body(id: &str, choice: &ModelChoice, system: &str, content: Content) -> Value {
+    let info = crate::models::lookup(&format!("claude/{id}"));
+    body_for(id, choice, system, content, info.as_ref())
 }
 
-pub fn body(id: &str, choice: &ModelChoice, system: &str, content: Content) -> Value {
+/// The request body, given what the Models API said about the model.
+fn body_for(
+    id: &str,
+    choice: &ModelChoice,
+    system: &str,
+    content: Content,
+    info: Option<&crate::models::ModelInfo>,
+) -> Value {
     let user = match content {
         Content::Text(text) => json!(text),
         Content::Image(base64_png) => json!([
@@ -45,24 +42,22 @@ pub fn body(id: &str, choice: &ModelChoice, system: &str, content: Content) -> V
     });
     match choice.effort.as_deref().filter(|e| !e.is_empty()) {
         Some("none") => {
-            // Turning thinking off differs by model; where it cannot be turned
-            // off, the lowest effort is the closest.
-            if id.starts_with("claude-sonnet-5-5") {
-                body["thinking"] = json!({"type": "between_tools"});
-            } else if id.starts_with("claude-opus-5-5")
-                || id.starts_with("claude-fable")
-                || id.starts_with("claude-mythos")
-            {
-                body["output_config"] = json!({"effort": "low"});
-            } else {
-                body["thinking"] = json!({"type": "disabled"});
+            // How thinking is turned off comes from the Models API; where it
+            // cannot be, the lowest effort is the closest.
+            match info {
+                Some(info) => match &info.thinking_off {
+                    Some(kind) => body["thinking"] = json!({"type": kind}),
+                    None => {
+                        if let Some(low) = info.efforts.iter().find(|e| *e != "none") {
+                            body["output_config"] = json!({"effort": low});
+                        }
+                    }
+                },
+                None => body["thinking"] = json!({"type": "disabled"}),
             }
         }
         Some(effort) => body["output_config"] = json!({"effort": effort}),
         None => {}
-    }
-    if takes_server_fallback(id) {
-        body["fallbacks"] = json!("default");
     }
     body
 }
@@ -75,14 +70,13 @@ pub fn call(
     system: &str,
     content: Content,
 ) -> reqwest::RequestBuilder {
-    let mut request = client
+    // A refusal (stop_reason "refusal") fails this attempt, so the app's own
+    // fallback model takes over.
+    client
         .post(URL)
         .header("x-api-key", key)
-        .header("anthropic-version", API_VERSION);
-    if takes_server_fallback(id) {
-        request = request.header("anthropic-beta", FALLBACK_BETA);
-    }
-    request.json(&body(id, choice, system, content))
+        .header("anthropic-version", API_VERSION)
+        .json(&body(id, choice, system, content))
 }
 
 /// Parse one SSE `data:` payload (each carries its own `type`).
@@ -123,7 +117,13 @@ mod tests {
             temperature: Some(1.0),
             top_p: Some(0.9),
         };
-        let b = body("claude-haiku-5-5", &choice, "sys", Content::Text("hi"));
+        let b = body_for(
+            "claude-haiku-5-5",
+            &choice,
+            "sys",
+            Content::Text("hi"),
+            None,
+        );
         assert_eq!(b["model"], "claude-haiku-5-5");
         assert_eq!(b["system"], "sys");
         assert_eq!(b["thinking"]["type"], "disabled");
@@ -133,19 +133,49 @@ mod tests {
     }
 
     #[test]
-    fn opus_body_uses_effort_and_server_fallback() {
+    fn opus_body_uses_effort_and_turns_none_into_lowest_effort() {
+        let opus = crate::models::ModelInfo {
+            efforts: vec!["low".into(), "medium".into(), "high".into()],
+            thinking_off: None,
+            ..Default::default()
+        };
         let choice = ModelChoice::new("claude/claude-opus-5-5", Some("high"));
-        let b = body("claude-opus-5-5", &choice, "sys", Content::Image("AAAA"));
+        let b = body_for(
+            "claude-opus-5-5",
+            &choice,
+            "sys",
+            Content::Image("AAAA"),
+            Some(&opus),
+        );
         assert_eq!(b["output_config"]["effort"], "high");
-        assert_eq!(b["fallbacks"], "default");
+        assert!(b.get("fallbacks").is_none());
         let parts = &b["messages"][0]["content"];
         assert_eq!(parts[0]["source"]["media_type"], "image/png");
         assert_eq!(parts[0]["source"]["data"], "AAAA");
         // Opus 5.5 cannot turn thinking off: "none" becomes the lowest effort.
         let none = ModelChoice::new("claude/claude-opus-5-5", Some("none"));
-        let b = body("claude-opus-5-5", &none, "sys", Content::Text("hi"));
+        let b = body_for(
+            "claude-opus-5-5",
+            &none,
+            "sys",
+            Content::Text("hi"),
+            Some(&opus),
+        );
         assert!(b.get("thinking").is_none());
         assert_eq!(b["output_config"]["effort"], "low");
+        // Sonnet 5.5 turns it off with between_tools.
+        let sonnet = crate::models::ModelInfo {
+            thinking_off: Some("between_tools".into()),
+            ..Default::default()
+        };
+        let b = body_for(
+            "claude-sonnet-5-5",
+            &none,
+            "sys",
+            Content::Text("hi"),
+            Some(&sonnet),
+        );
+        assert_eq!(b["thinking"]["type"], "between_tools");
     }
 
     #[test]

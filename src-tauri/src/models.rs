@@ -2,9 +2,14 @@
 //!
 //! - OpenRouter: the public `/models` list (text-output models only); speed
 //!   per model from `/models/{id}/endpoints`, fetched on demand.
-//! - Claude: the Models API when a key is stored, else the current lineup.
-//! - DeepSeek: the two models on its pricing page (no capability API).
+//! - Claude: the Models API (needs the Claude key).
+//! - DeepSeek: its `/models` API (needs the DeepSeek key).
 //! - Codex: the app-server's `model/list` for the signed-in plan.
+//!
+//! Nothing about a model is typed in here. What a vendor's own list lacks
+//! (Claude and DeepSeek give no prices; Claude gives no default effort) comes
+//! from the same model on OpenRouter: its default effort and recommended
+//! values, and the price of the vendor's own endpoint there.
 
 use crate::provider::{Provider, ProviderError};
 use crate::{codex, secrets};
@@ -12,7 +17,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CATALOG_MAX_AGE_S: u64 = 6 * 3600;
@@ -44,6 +49,9 @@ pub struct ModelInfo {
     pub params: Vec<String>,
     /// The model maker's defaults for those parameters.
     pub param_defaults: Map<String, Value>,
+    /// Claude: how thinking is turned off ("disabled" or "between_tools");
+    /// None where it cannot be.
+    pub thinking_off: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -53,6 +61,61 @@ pub struct Catalog {
     /// Providers that could not be read this time (their last list is kept).
     #[serde(default)]
     pub errors: Vec<String>,
+    /// Providers left out because their key is not stored.
+    #[serde(default)]
+    pub missing_keys: Vec<String>,
+}
+
+/// The last catalog by model id, for building requests.
+static INDEX: RwLock<Option<HashMap<String, ModelInfo>>> = RwLock::new(None);
+
+fn set_index(models: &[ModelInfo]) {
+    let map = models.iter().map(|m| (m.id.clone(), m.clone())).collect();
+    *INDEX.write().unwrap() = Some(map);
+}
+
+/// What the last catalog says about a model (loaded from disk at first use).
+pub fn lookup(id: &str) -> Option<ModelInfo> {
+    if INDEX.read().unwrap().is_none() {
+        let cached = std::fs::read(cache_path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Catalog>(&bytes).ok())
+            .map(|c| c.models)
+            .unwrap_or_default();
+        set_index(&cached);
+    }
+    INDEX.read().unwrap().as_ref()?.get(id).cloned()
+}
+
+/// The choice as sent, so that what the settings show is what is used:
+/// - "기본" effort sends the default shown next to it (for Claude that value
+///   comes from OpenRouter, so leaving it unsent could differ);
+/// - an empty temperature/top_p takes the model maker's published value when
+///   there is one (otherwise it stays unsent).
+pub fn effective(choice: &crate::settings::ModelChoice) -> crate::settings::ModelChoice {
+    let mut out = choice.clone();
+    if let Some(info) = lookup(&choice.model) {
+        let default = |param: &str| {
+            info.params
+                .iter()
+                .any(|p| p == param)
+                .then(|| info.param_defaults.get(param).and_then(Value::as_f64))
+                .flatten()
+        };
+        if out.effort.as_deref().is_none_or(str::is_empty)
+            && let Some(effort) = &info.default_effort
+            && info.efforts.contains(effort)
+        {
+            out.effort = Some(effort.clone());
+        }
+        if out.temperature.is_none() {
+            out.temperature = default("temperature");
+        }
+        if out.top_p.is_none() {
+            out.top_p = default("top_p");
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -99,7 +162,8 @@ fn per_million(price: Option<&Value>) -> Option<f64> {
         Value::Number(n) => n.as_f64()?,
         _ => return None,
     };
-    (value >= 0.0).then_some(value * 1_000_000.0)
+    // Rounded so 1e-7 per token reads 0.1, not 0.09999999999999999.
+    (value >= 0.0).then_some((value * 1_000_000.0 * 1e6).round() / 1e6)
 }
 
 /// One entry of OpenRouter's `/models`; None for models that output anything
@@ -181,44 +245,21 @@ pub fn from_openrouter(item: &Value) -> Option<ModelInfo> {
     Some(info)
 }
 
-fn claude_price(id: &str) -> (Option<f64>, Option<f64>) {
-    let table: [(&str, f64, f64); 9] = [
-        ("claude-haiku-5-5", 0.10, 0.50),
-        ("claude-sonnet-5-5", 2.0, 10.0),
-        ("claude-opus-5-5", 4.0, 20.0),
-        ("claude-fable-5-2", 8.0, 40.0),
-        ("claude-fable-5-1", 10.0, 50.0),
-        ("claude-opus-5", 5.0, 25.0),
-        ("claude-sonnet-5", 2.0, 10.0),
-        ("claude-opus-4-8", 5.0, 25.0),
-        ("claude-haiku-4-5", 1.0, 5.0),
-    ];
-    table
-        .iter()
-        .find(|(model, _, _)| *model == id)
-        .map(|(_, i, o)| (Some(*i), Some(*o)))
-        .unwrap_or((None, None))
-}
-
-/// Opus 5.5 and the Fable/Mythos models cannot turn thinking off.
-fn claude_can_disable_thinking(id: &str) -> bool {
-    !(id.starts_with("claude-opus-5-5")
-        || id.starts_with("claude-fable")
-        || id.starts_with("claude-mythos"))
-}
-
 pub fn from_claude(item: &Value) -> Option<ModelInfo> {
     let id = item.get("id")?.as_str()?;
     let supported = |pointer: &str| item.pointer(pointer).and_then(Value::as_bool) == Some(true);
+    let thinking_off = ["disabled", "between_tools"]
+        .into_iter()
+        .find(|kind| supported(&format!("/capabilities/thinking/types/{kind}/supported")))
+        .map(str::to_string);
     let mut efforts: Vec<String> = ["low", "medium", "high", "xhigh", "max"]
         .iter()
         .filter(|e| supported(&format!("/capabilities/effort/{e}/supported")))
         .map(|e| e.to_string())
         .collect();
-    if !efforts.is_empty() && claude_can_disable_thinking(id) {
+    if !efforts.is_empty() && thinking_off.is_some() {
         efforts.insert(0, "none".into());
     }
-    let (price_in, price_out) = claude_price(id);
     Some(ModelInfo {
         id: format!("claude/{id}"),
         name: item
@@ -234,90 +275,201 @@ pub fn from_claude(item: &Value) -> Option<ModelInfo> {
             .map(|d| d.timestamp()),
         context: item.get("max_input_tokens").and_then(Value::as_u64),
         image_input: supported("/capabilities/image_input/supported"),
-        price_in,
-        price_out,
-        default_effort: (!efforts.is_empty()).then(|| claude_default_effort(id).to_string()),
         efforts,
+        thinking_off,
         ..ModelInfo::default()
     })
 }
 
-/// The effort a Claude model uses when none is sent (Anthropic's model docs):
-/// medium on Opus 5.5 and Haiku 5.5, high elsewhere.
-fn claude_default_effort(id: &str) -> &'static str {
-    if id.starts_with("claude-opus-5-5") || id.starts_with("claude-haiku-5-5") {
-        "medium"
-    } else {
-        "high"
+/// One entry of DeepSeek's `/models`.
+pub fn from_deepseek(item: &Value) -> Option<ModelInfo> {
+    let id = item.get("id")?.as_str()?;
+    let list = |key: &str| -> Vec<String> {
+        item.get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let outputs = list("output_modalities");
+    if !outputs.is_empty() && outputs != ["text"] {
+        return None;
     }
-}
-
-/// The current Claude lineup, used until a Claude key is stored.
-fn claude_known() -> Vec<ModelInfo> {
-    [
-        ("claude-haiku-5-5", "Claude Haiku 5.5", "medium"),
-        ("claude-sonnet-5-5", "Claude Sonnet 5.5", "high"),
-        ("claude-opus-5-5", "Claude Opus 5.5", "medium"),
-        ("claude-fable-5-2", "Claude Fable 5.2", "high"),
-    ]
-    .iter()
-    .map(|(id, name, default)| {
-        let mut efforts: Vec<String> = ["low", "medium", "high", "xhigh", "max"]
-            .iter()
-            .map(|e| e.to_string())
-            .collect();
-        if claude_can_disable_thinking(id) {
-            efforts.insert(0, "none".into());
-        }
-        let (price_in, price_out) = claude_price(id);
-        ModelInfo {
-            id: format!("claude/{id}"),
-            name: name.to_string(),
-            provider: "Claude".into(),
-            context: Some(1_000_000),
-            image_input: true,
-            price_in,
-            price_out,
-            efforts,
-            default_effort: Some(default.to_string()),
-            ..ModelInfo::default()
-        }
+    let levels = item
+        .pointer("/effort/supported_levels")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Some(ModelInfo {
+        id: format!("deepseek/{id}"),
+        name: item
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(id)
+            .to_string(),
+        provider: "DeepSeek".into(),
+        context: item.get("context_window").and_then(Value::as_u64),
+        image_input: list("input_modalities").iter().any(|m| m == "image"),
+        efforts: sort_efforts(levels),
+        default_effort: item
+            .pointer("/effort/default_level")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        ..ModelInfo::default()
     })
-    .collect()
 }
 
-/// DeepSeek's own API (api-docs.deepseek.com, Models & Pricing, read
-/// 2026-12-13). Prices are the peak rates; off-peak is half.
-fn deepseek_known() -> Vec<ModelInfo> {
-    let efforts = sort_efforts(["none", "low", "high", "max"].map(String::from));
-    vec![
-        ModelInfo {
-            id: "deepseek/deepseek-flash".into(),
-            name: "DeepSeek V4.1 Flash".into(),
-            provider: "DeepSeek".into(),
-            context: Some(1_000_000),
-            image_input: true,
-            price_in: Some(0.3),
-            price_out: Some(1.2),
-            efforts: efforts.clone(),
-            default_effort: Some("high".into()),
-            params: vec!["temperature".into(), "top_p".into()],
-            ..ModelInfo::default()
-        },
-        ModelInfo {
-            id: "deepseek/deepseek-v4-pro".into(),
-            name: "DeepSeek V4 Pro".into(),
-            provider: "DeepSeek".into(),
-            context: Some(1_000_000),
-            image_input: false,
-            price_in: Some(1.32),
-            price_out: Some(3.96),
-            efforts,
-            default_effort: Some("high".into()),
-            params: vec!["temperature".into(), "top_p".into()],
-            ..ModelInfo::default()
-        },
-    ]
+/// A model name without the "Vendor: " prefix, letters and digits only.
+fn name_key(name: &str) -> String {
+    name.rsplit(": ")
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
+/// The same model on OpenRouter: the exact name, else the newest whose name
+/// only adds a date or version suffix ("DeepSeek V4 Pro 0813").
+fn openrouter_twin<'a>(
+    model: &ModelInfo,
+    vendor: &str,
+    openrouter: &'a [ModelInfo],
+) -> Option<&'a ModelInfo> {
+    let key = name_key(&model.name);
+    let prefix = format!("openrouter/{vendor}/");
+    let candidates: Vec<&ModelInfo> = openrouter
+        .iter()
+        .filter(|m| m.id.starts_with(&prefix) && !m.id.contains(':'))
+        .collect();
+    candidates
+        .iter()
+        .find(|m| name_key(&m.name) == key)
+        .or_else(|| {
+            candidates
+                .iter()
+                .filter(|m| {
+                    name_key(&m.name).strip_prefix(&key).is_some_and(|rest| {
+                        !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit())
+                    })
+                })
+                .max_by_key(|m| m.created.unwrap_or(0))
+        })
+        .copied()
+}
+
+/// The price and sampling parameters of the vendor's own endpoint for an
+/// OpenRouter model (e.g. the "DeepSeek" endpoint of a DeepSeek model).
+async fn vendor_endpoint(
+    client: &reqwest::Client,
+    openrouter_id: &str,
+    vendor: &str,
+) -> Option<(Option<f64>, Option<f64>, Vec<String>)> {
+    let path = openrouter_id.strip_prefix("openrouter/")?;
+    let body: Value = client
+        .get(format!(
+            "https://openrouter.ai/api/v1/models/{path}/endpoints"
+        ))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .ok()?
+        .json()
+        .await
+        .ok()?;
+    let endpoint = body
+        .pointer("/data/endpoints")?
+        .as_array()?
+        .iter()
+        .find(|e| {
+            e.get("provider_name")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.eq_ignore_ascii_case(vendor))
+        })?;
+    let params = endpoint
+        .get("supported_parameters")
+        .and_then(Value::as_array)
+        .map(|a| {
+            ["temperature", "top_p"]
+                .into_iter()
+                .filter(|p| a.iter().any(|v| v == p))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((
+        per_million(endpoint.pointer("/pricing/prompt")),
+        per_million(endpoint.pointer("/pricing/completion")),
+        params,
+    ))
+}
+
+/// Fill what Claude's and DeepSeek's own lists lack from their OpenRouter twins.
+async fn fill_from_openrouter(
+    client: &reqwest::Client,
+    models: &mut [ModelInfo],
+    openrouter: &[ModelInfo],
+) {
+    let vendor_of = |m: &ModelInfo| match m.provider.as_str() {
+        "Claude" => Some(("anthropic", "Anthropic")),
+        "DeepSeek" => Some(("deepseek", "DeepSeek")),
+        _ => None,
+    };
+    let twins: Vec<Option<ModelInfo>> = models
+        .iter()
+        .map(|m| {
+            vendor_of(m).and_then(|(prefix, _)| openrouter_twin(m, prefix, openrouter).cloned())
+        })
+        .collect();
+    let endpoints = futures_util::future::join_all(models.iter().zip(&twins).map(|(m, twin)| {
+        let vendor = vendor_of(m).map(|(_, name)| name);
+        async move {
+            match (twin, vendor) {
+                (Some(twin), Some(vendor)) => vendor_endpoint(client, &twin.id, vendor).await,
+                _ => None,
+            }
+        }
+    }))
+    .await;
+    for ((model, twin), endpoint) in models.iter_mut().zip(twins).zip(endpoints) {
+        let Some(twin) = twin else { continue };
+        if model.default_effort.is_none() {
+            model.default_effort = twin.default_effort.clone();
+        }
+        // DeepSeek's list leaves out "none"; its OpenRouter twin shows
+        // whether thinking can be turned off.
+        if model.provider == "DeepSeek"
+            && !model.efforts.is_empty()
+            && !model.efforts.iter().any(|e| e == "none")
+            && twin.efforts.iter().any(|e| e == "none")
+        {
+            model.efforts.insert(0, "none".into());
+        }
+        let (price_in, price_out, params) =
+            endpoint.unwrap_or((twin.price_in, twin.price_out, twin.params.clone()));
+        model.price_in = price_in;
+        model.price_out = price_out;
+        // Claude's API version rejects sampling parameters.
+        if model.provider != "Claude" {
+            model.param_defaults = twin
+                .param_defaults
+                .iter()
+                .filter(|(k, _)| params.contains(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            model.params = params;
+        }
+    }
 }
 
 pub fn from_codex(item: &Value) -> Option<ModelInfo> {
@@ -381,10 +533,7 @@ async fn fetch_openrouter(client: &reqwest::Client) -> Result<Vec<ModelInfo>, St
     Ok(list.iter().filter_map(from_openrouter).collect())
 }
 
-async fn fetch_claude(client: &reqwest::Client) -> Result<Vec<ModelInfo>, String> {
-    let Some(key) = secrets::read(secrets::CLAUDE) else {
-        return Ok(claude_known());
-    };
+async fn fetch_claude(client: &reqwest::Client, key: &str) -> Result<Vec<ModelInfo>, String> {
     let body: Value = client
         .get("https://api.anthropic.com/v1/models?limit=100")
         .header("x-api-key", key)
@@ -403,6 +552,47 @@ async fn fetch_claude(client: &reqwest::Client) -> Result<Vec<ModelInfo>, String
         .and_then(Value::as_array)
         .ok_or("no data")?;
     Ok(list.iter().filter_map(from_claude).collect())
+}
+
+async fn fetch_deepseek(client: &reqwest::Client, key: &str) -> Result<Vec<ModelInfo>, String> {
+    let body: Value = client
+        .get("https://api.deepseek.com/models")
+        .bearer_auth(key)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let list = body
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or("no data")?;
+    Ok(list.iter().filter_map(from_deepseek).collect())
+}
+
+/// A provider's list, or why there is none.
+enum Listed {
+    Models(Vec<ModelInfo>),
+    NoKey,
+    Failed(String),
+}
+
+async fn keyed<F, Fut>(key_name: &str, fetch: F) -> Listed
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<ModelInfo>, String>>,
+{
+    match secrets::read(key_name) {
+        None => Listed::NoKey,
+        Some(key) => match fetch(key).await {
+            Ok(list) => Listed::Models(list),
+            Err(err) => Listed::Failed(err),
+        },
+    }
 }
 
 async fn fetch_codex() -> Result<Vec<ModelInfo>, String> {
@@ -428,42 +618,56 @@ impl Models {
             return slot.clone().unwrap_or_default();
         }
         let previous = slot.clone().unwrap_or_default();
-        let (openrouter, claude, codex) = tokio::join!(
+        let (openrouter, claude, deepseek, codex) = tokio::join!(
             fetch_openrouter(client),
-            fetch_claude(client),
+            keyed(secrets::CLAUDE, |key| async move {
+                fetch_claude(client, &key).await
+            }),
+            keyed(secrets::DEEPSEEK, |key| async move {
+                fetch_deepseek(client, &key).await
+            }),
             fetch_codex()
         );
+        let to_listed = |r: Result<Vec<ModelInfo>, String>| match r {
+            Ok(list) => Listed::Models(list),
+            Err(err) => Listed::Failed(err),
+        };
         let mut models = Vec::new();
         let mut errors = Vec::new();
-        for (provider, result) in [
-            ("OpenRouter", openrouter),
+        let mut missing_keys = Vec::new();
+        for (provider, listed) in [
+            ("OpenRouter", to_listed(openrouter)),
             ("Claude", claude),
-            ("Codex", codex),
+            ("DeepSeek", deepseek),
+            ("Codex", to_listed(codex)),
         ] {
-            match result {
-                Ok(list) => models.extend(list),
-                Err(err) => {
+            match listed {
+                Listed::Models(list) => models.extend(list),
+                Listed::NoKey => missing_keys.push(provider.to_string()),
+                Listed::Failed(err) => {
                     crate::logger::log(&format!("models {provider} failed: {err}"));
                     errors.push(format!("{provider}: {err}"));
-                    let kept: Vec<ModelInfo> = previous
-                        .models
-                        .iter()
-                        .filter(|m| m.provider == provider)
-                        .cloned()
-                        .collect();
-                    if kept.is_empty() && provider == "Claude" {
-                        models.extend(claude_known());
-                    } else {
-                        models.extend(kept);
-                    }
+                    models.extend(
+                        previous
+                            .models
+                            .iter()
+                            .filter(|m| m.provider == provider)
+                            .cloned(),
+                    );
                 }
             }
         }
-        models.extend(deepseek_known());
+        let openrouter_models: Vec<ModelInfo> = models
+            .iter()
+            .filter(|m| m.provider == "OpenRouter")
+            .cloned()
+            .collect();
+        fill_from_openrouter(client, &mut models, &openrouter_models).await;
         let catalog = Catalog {
             fetched_at: now_s(),
             models,
             errors,
+            missing_keys,
         };
         if let Ok(bytes) = serde_json::to_vec(&catalog) {
             let _ = std::fs::write(cache_path(), bytes);
@@ -472,6 +676,7 @@ impl Models {
             "models catalog refreshed: {}",
             catalog.models.len()
         ));
+        set_index(&catalog.models);
         *slot = Some(catalog.clone());
         catalog
     }
@@ -596,8 +801,24 @@ mod tests {
         });
         let m = from_claude(&item).unwrap();
         assert_eq!(m.efforts, ["low", "medium", "high", "max"]);
-        assert_eq!(m.price_in, Some(4.0));
+        assert!(m.thinking_off.is_none());
         assert!(m.created.is_some());
+
+        let haiku = json!({"id": "claude-haiku-5-5", "display_name": "Claude Haiku 5.5",
+            "capabilities": {"effort": {"low": {"supported": true}},
+                "thinking": {"types": {"disabled": {"supported": true}, "between_tools": {"supported": false}}}}});
+        let m = from_claude(&haiku).unwrap();
+        assert_eq!(m.efforts, ["none", "low"]);
+        assert_eq!(m.thinking_off.as_deref(), Some("disabled"));
+
+        let ds = json!({"id": "deepseek-flash", "name": "DeepSeek-V4.1-Flash", "context_window": 1048576,
+            "input_modalities": ["text", "image"], "output_modalities": ["text"],
+            "effort": {"default_level": "high", "supported_levels": ["max", "low", "high"]}});
+        let m = from_deepseek(&ds).unwrap();
+        assert_eq!(m.id, "deepseek/deepseek-flash");
+        assert_eq!(m.efforts, ["low", "high", "max"]);
+        assert_eq!(m.default_effort.as_deref(), Some("high"));
+        assert!(m.image_input);
 
         let codex = json!({"model": "gpt-6-luna", "displayName": "GPT-6-Luna", "hidden": false,
             "inputModalities": ["text", "image"], "defaultReasoningEffort": "medium",
@@ -606,6 +827,90 @@ mod tests {
         assert_eq!(m.id, "codex/gpt-6-luna");
         assert_eq!(m.efforts, ["low", "high"]);
         assert!(m.price_in.is_none());
+    }
+
+    #[test]
+    fn effective_fills_default_effort_and_published_sampling_values() {
+        let mut defaults = Map::new();
+        defaults.insert("temperature".into(), json!(1));
+        defaults.insert("top_p".into(), json!(0.95));
+        set_index(&[ModelInfo {
+            id: "openrouter/test/qwen".into(),
+            efforts: vec!["none".into(), "high".into()],
+            default_effort: Some("high".into()),
+            params: vec!["temperature".into(), "top_p".into()],
+            param_defaults: defaults,
+            ..ModelInfo::default()
+        }]);
+        let choice = crate::settings::ModelChoice::new("openrouter/test/qwen", None);
+        let sent = effective(&choice);
+        assert_eq!(sent.effort.as_deref(), Some("high"));
+        assert_eq!(sent.temperature, Some(1.0));
+        assert_eq!(sent.top_p, Some(0.95));
+        // What the user set wins.
+        let mut mine = crate::settings::ModelChoice::new("openrouter/test/qwen", Some("none"));
+        mine.temperature = Some(0.3);
+        let sent = effective(&mine);
+        assert_eq!(sent.effort.as_deref(), Some("none"));
+        assert_eq!(sent.temperature, Some(0.3));
+        assert_eq!(sent.top_p, Some(0.95));
+    }
+
+    #[test]
+    fn openrouter_twin_matches_by_name_then_newest_dated() {
+        let or = |id: &str, name: &str, created: i64| ModelInfo {
+            id: format!("openrouter/{id}"),
+            name: name.into(),
+            created: Some(created),
+            ..ModelInfo::default()
+        };
+        let list = vec![
+            or(
+                "deepseek/deepseek-v4.1-flash",
+                "DeepSeek: DeepSeek V4.1 Flash",
+                1,
+            ),
+            or(
+                "deepseek/deepseek-v4.1-flash-1017",
+                "DeepSeek: DeepSeek V4.1 Flash 1017",
+                2,
+            ),
+            or(
+                "deepseek/deepseek-v4-pro",
+                "DeepSeek: DeepSeek V4 Pro 0423",
+                3,
+            ),
+            or(
+                "deepseek/deepseek-v4-pro-0813",
+                "DeepSeek: DeepSeek V4 Pro 0813",
+                4,
+            ),
+            or(
+                "anthropic/claude-haiku-5.5",
+                "Anthropic: Claude Haiku 5.5",
+                5,
+            ),
+        ];
+        let model = |name: &str| ModelInfo {
+            name: name.into(),
+            ..ModelInfo::default()
+        };
+        let twin = |name: &str, vendor: &str| {
+            openrouter_twin(&model(name), vendor, &list).map(|m| m.id.clone())
+        };
+        assert_eq!(
+            twin("DeepSeek-V4.1-Flash", "deepseek").as_deref(),
+            Some("openrouter/deepseek/deepseek-v4.1-flash")
+        );
+        assert_eq!(
+            twin("DeepSeek-V4-Pro", "deepseek").as_deref(),
+            Some("openrouter/deepseek/deepseek-v4-pro-0813")
+        );
+        assert_eq!(
+            twin("Claude Haiku 5.5", "anthropic").as_deref(),
+            Some("openrouter/anthropic/claude-haiku-5.5")
+        );
+        assert_eq!(twin("Claude Haiku 5.5", "deepseek"), None);
     }
 
     #[test]
@@ -618,6 +923,39 @@ mod tests {
         let s = summarize_endpoints("openrouter/x/y", &body);
         assert_eq!(s.latency_ms, Some(400.0));
         assert_eq!(s.throughput, Some(40.0));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_catalog_fills_claude_and_deepseek() {
+        // Codex is left out: its app-server needs a multi-thread runtime.
+        let client = reqwest::Client::new();
+        let mut models = fetch_openrouter(&client).await.unwrap();
+        let openrouter = models.clone();
+        let key = |name| secrets::read(name).expect("key");
+        models.extend(fetch_claude(&client, &key(secrets::CLAUDE)).await.unwrap());
+        models.extend(
+            fetch_deepseek(&client, &key(secrets::DEEPSEEK))
+                .await
+                .unwrap(),
+        );
+        fill_from_openrouter(&client, &mut models, &openrouter).await;
+        for m in models
+            .iter()
+            .filter(|m| m.provider == "Claude" || m.provider == "DeepSeek")
+        {
+            println!(
+                "{} price={:?}/{:?} efforts={:?} default={:?} off={:?} params={:?} defaults={:?}",
+                m.id,
+                m.price_in,
+                m.price_out,
+                m.efforts,
+                m.default_effort,
+                m.thinking_off,
+                m.params,
+                m.param_defaults
+            );
+        }
     }
 
     #[tokio::test]

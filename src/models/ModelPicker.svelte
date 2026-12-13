@@ -22,6 +22,7 @@
   let models = $state<ModelInfo[]>([]);
   let fetchedAt = $state(0);
   let errors = $state<string[]>([]);
+  let missingKeys = $state<string[]>([]);
   let loading = $state(true);
   const speeds = new SvelteMap<string, Speed>();
 
@@ -60,6 +61,7 @@
     models = catalog.models;
     fetchedAt = catalog.fetched_at;
     errors = catalog.errors;
+    missingKeys = catalog.missing_keys ?? [];
     loading = false;
   }
 
@@ -381,6 +383,7 @@
         {rows.length}개 · 목록 {minutesAgo}분 전
         <button class="link" onclick={() => loadCatalog(true)}>새로 고침</button>
         {#if errors.length}<span class="error" title={errors.join("\n")}>· 일부 제공자를 읽지 못했습니다</span>{/if}
+        {#if missingKeys.length}<span>· {missingKeys.join("·")} 키를 넣으면 목록에 나옵니다</span>{/if}
       {/if}
     </span>
     <span class="picked">{selectedModel ? shortName(selectedModel) : ""}</span>

@@ -293,9 +293,11 @@ async fn run_job(
             });
         }
         let attempt_started = Instant::now();
+        // Empty sampling values take the model maker's published ones.
+        let sent = crate::models::effective(choice);
         logger::log(&format!(
-            "job={job} attempt model={} effort={:?}",
-            choice.model, choice.effort
+            "job={job} attempt model={} effort={:?} temperature={:?} top_p={:?}",
+            sent.model, sent.effort, sent.temperature, sent.top_p
         ));
         let mut first_seen = false;
         let mut output = String::new();
@@ -305,7 +307,7 @@ async fn run_job(
         };
         let result = provider::stream(
             &engine.client,
-            choice,
+            &sent,
             &system,
             content,
             cancel,
