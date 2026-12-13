@@ -33,6 +33,9 @@
 
   let lastJob = -1;
   let userResized = false;
+  // The user sized this window by hand; kept until the window is closed, so a
+  // reused window never shrinks below the size the user chose.
+  let userSized = false;
   let setWidth = 0;
   let setHeight = 0;
   let lastProgrammaticResize = 0;
@@ -73,8 +76,8 @@
     if (followBottom && article) article.scrollTop = article.scrollHeight;
   }
 
-  // Grow the window to fit the text (never shrink within one translation),
-  // until the user resizes it by hand.
+  // Grow the window to fit the text while it streams; once the translation is
+  // done, also shrink a reused window to fit. Hand-sized windows are left alone.
   async function autoSize() {
     if (userResized || !article || !content) return;
     const chrome = window.innerHeight - article.clientHeight;
@@ -84,7 +87,8 @@
     // have reset the window since the last measurement.
     const current = window.innerHeight;
     const height = Math.min(MAX_AUTO_HEIGHT, wanted);
-    if (height > current + 1) {
+    const shrink = view?.status === "done" && !userSized && height < current - 1;
+    if (height > current + 1 || shrink) {
       setHeight = height;
       setWidth = window.innerWidth;
       lastProgrammaticResize = Date.now();
@@ -113,7 +117,10 @@
     setTimeout(() => (copied = false), 1200);
   }
 
-  const close = () => invoke("popup_close");
+  const close = () => {
+    userSized = false;
+    invoke("popup_close");
+  };
   const togglePin = () => invoke("popup_set_pinned", { pinned: !view?.pinned });
 
   function onKey(event: KeyboardEvent) {
@@ -133,10 +140,10 @@
     win.onResized(() => {
       // Resize events from our own setSize calls arrive late; only a size change
       // well after the last programmatic resize is the user's.
+      // Our only resizes are the app's reset for a new job and our own setSize.
       if (Date.now() - lastProgrammaticResize < 800) return;
-      const w = window.innerWidth;
-      const h = window.innerHeight;
-      if (setHeight && (Math.abs(w - setWidth) > 2 || Math.abs(h - setHeight) > 2)) userResized = true;
+      userResized = true;
+      userSized = true;
     });
     const timer = setInterval(() => (now = Date.now()), 100);
     return () => clearInterval(timer);
@@ -161,7 +168,7 @@
           <svg viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5" /></svg>
         {/if}
       </button>
-      <button class="pin" class:on={view.pinned} title={view.pinned ? "고정 해제" : "고정"} onclick={togglePin}>
+      <button class="pin" class:on={view.pinned} title={view.pinned ? "고정 해제" : "고정: 새 번역은 다른 창에 표시"} onclick={togglePin}>
         <svg viewBox="0 0 16 16"><path d="M6 2.5h4l-.5 4 2 2v1h-7v-1l2-2z" /><path d="M8 9.5v4" /></svg>
       </button>
       <button title="닫기 (Esc)" onclick={close}>

@@ -165,10 +165,6 @@ pub fn migrate_v1(v1: &Value) -> Settings {
             .and_then(Value::as_u64)
             .filter(|ms| (200..=2000).contains(ms))
             .unwrap_or(defaults.trigger_interval_ms),
-        new_window_each_time: v1
-            .get("always_pin_new_popups")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
         ..defaults
     }
 }
@@ -202,7 +198,9 @@ mod tests {
         assert_eq!(s.fallback.effort, None);
         assert_eq!(s.fallback.temperature, None);
         assert_eq!(s.trigger_interval_ms, 650);
-        assert!(s.new_window_each_time);
+        // v1 pinned new popups so they survived outside clicks; v2 popups never
+        // close on outside clicks, so that setting is not carried over.
+        assert!(!s.new_window_each_time);
     }
 
     #[test]
