@@ -70,6 +70,8 @@
       setWidth = 0;
       setHeight = 0;
     }
+    // A closed popup (by the app, e.g. an outside click) starts over at auto size.
+    if (next.status === "") userSized = false;
     view = next;
     await tick();
     autoSize();
@@ -168,7 +170,7 @@
           <svg viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5" /></svg>
         {/if}
       </button>
-      <button class="pin" class:on={view.pinned} title={view.pinned ? "고정 해제" : "고정: 새 번역은 다른 창에 표시"} onclick={togglePin}>
+      <button class="pin" class:on={view.pinned} title={view.pinned ? "고정됨: Esc나 ✕로만 닫힘" : "고정: 바깥을 클릭해도 닫히지 않게"} onclick={togglePin}>
         <svg viewBox="0 0 16 16"><path d="M6 2.5h4l-.5 4 2 2v1h-7v-1l2-2z" /><path d="M8 9.5v4" /></svg>
       </button>
       <button title="닫기 (Esc)" onclick={close}>

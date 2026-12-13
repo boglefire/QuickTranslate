@@ -132,6 +132,14 @@ fn start_hotkey(app: &AppHandle, interval_ms: u64) {
                     hotkey::HotkeyEvent::DoubleCopy if foreground_is_ours() => {
                         logger::log("double copy inside popup ignored");
                     }
+                    hotkey::HotkeyEvent::MouseDown(x, y) => {
+                        let handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            handle
+                                .state::<Popups>()
+                                .close_unpinned_outside(&handle, x, y)
+                        });
+                    }
                     hotkey::HotkeyEvent::DoubleCopy => {
                         let captured = clipboard::capture_after_copy(Duration::from_millis(120));
                         deliver(&app, captured);

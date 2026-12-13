@@ -117,7 +117,7 @@ impl Popups {
     pub fn acquire(
         &self,
         app: &AppHandle,
-        new_window_each_time: bool,
+        settings: &crate::settings::Settings,
         job: u64,
         cancel: CancellationToken,
         base_view: PopupView,
@@ -125,7 +125,7 @@ impl Popups {
     ) -> tauri::Result<String> {
         let reuse = {
             let slots = self.slots.lock().unwrap();
-            let visible_unpinned = (!new_window_each_time)
+            let visible_unpinned = (!settings.new_window_each_time)
                 .then(|| {
                     slots
                         .iter()
@@ -147,6 +147,9 @@ impl Popups {
                 old.cancel();
             }
             let was_visible = slot.visible;
+            if !was_visible {
+                slot.pinned = settings.pin_new_popups;
+            }
             slot.visible = true;
             slot.view = PopupView {
                 job,
@@ -227,6 +230,42 @@ impl Popups {
             crate::win::hide(&window);
         }
         self.emit(app, label);
+    }
+
+    /// Close every unpinned popup when a click lands outside all popups.
+    pub fn close_unpinned_outside(&self, app: &AppHandle, x: i32, y: i32) {
+        let (unpinned, visible): (Vec<String>, Vec<String>) = {
+            let slots = self.slots.lock().unwrap();
+            let visible: Vec<&Slot> = slots.iter().filter(|s| s.visible).collect();
+            (
+                visible
+                    .iter()
+                    .filter(|s| !s.pinned)
+                    .map(|s| s.label.clone())
+                    .collect(),
+                visible.iter().map(|s| s.label.clone()).collect(),
+            )
+        };
+        if unpinned.is_empty() {
+            return;
+        }
+        let inside_any = visible.iter().any(|label| {
+            app.get_webview_window(label).is_some_and(|window| {
+                let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+                    return false;
+                };
+                x >= pos.x
+                    && y >= pos.y
+                    && x < pos.x + size.width as i32
+                    && y < pos.y + size.height as i32
+            })
+        });
+        if inside_any {
+            return;
+        }
+        for label in unpinned {
+            self.close(app, &label);
+        }
     }
 
     pub fn set_pinned(&self, app: &AppHandle, label: &str, pinned: bool) {

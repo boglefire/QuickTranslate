@@ -43,6 +43,9 @@ pub struct Settings {
     pub max_concurrent: usize,
     /// Every translation opens its own window instead of reusing an unpinned one.
     pub new_window_each_time: bool,
+    /// New popups start pinned: only Esc or the close button closes them.
+    /// Unpinned popups also close on a click anywhere outside them.
+    pub pin_new_popups: bool,
     pub font_size: f64,
     pub line_height: f64,
     /// Model for image translation; None uses the primary model.
@@ -64,6 +67,7 @@ impl Default for Settings {
             stall_timeout_s: 20,
             max_concurrent: 2,
             new_window_each_time: false,
+            pin_new_popups: true,
             font_size: 16.0,
             line_height: 1.6,
             image_model: None,
@@ -165,6 +169,10 @@ pub fn migrate_v1(v1: &Value) -> Settings {
             .and_then(Value::as_u64)
             .filter(|ms| (200..=2000).contains(ms))
             .unwrap_or(defaults.trigger_interval_ms),
+        pin_new_popups: v1
+            .get("always_pin_new_popups")
+            .and_then(Value::as_bool)
+            .unwrap_or(defaults.pin_new_popups),
         ..defaults
     }
 }
@@ -198,8 +206,7 @@ mod tests {
         assert_eq!(s.fallback.effort, None);
         assert_eq!(s.fallback.temperature, None);
         assert_eq!(s.trigger_interval_ms, 650);
-        // v1 pinned new popups so they survived outside clicks; v2 popups never
-        // close on outside clicks, so that setting is not carried over.
+        assert!(s.pin_new_popups);
         assert!(!s.new_window_each_time);
     }
 

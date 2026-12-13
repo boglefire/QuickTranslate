@@ -156,14 +156,7 @@ fn start(app: &AppHandle, input: Input, anchor: Option<Region>) {
         line_height: settings.line_height,
         ..PopupView::default()
     };
-    let label = match popups.acquire(
-        app,
-        settings.new_window_each_time,
-        job,
-        cancel.clone(),
-        base,
-        anchor,
-    ) {
+    let label = match popups.acquire(app, &settings, job, cancel.clone(), base, anchor) {
         Ok(label) => label,
         Err(err) => {
             logger::log(&format!("popup acquire failed: {err}"));
@@ -189,14 +182,7 @@ pub fn show_message(app: &AppHandle, message: &str) {
         ..PopupView::default()
     };
     let popups = app.state::<Popups>();
-    let _ = popups.acquire(
-        app,
-        settings.new_window_each_time,
-        job,
-        CancellationToken::new(),
-        view,
-        None,
-    );
+    let _ = popups.acquire(app, &settings, job, CancellationToken::new(), view, None);
 }
 
 async fn run_job(

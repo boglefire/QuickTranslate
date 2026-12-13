@@ -13,6 +13,8 @@ pub enum HotkeyEvent {
     FirstCopy,
     /// Second Ctrl+C within the interval.
     DoubleCopy,
+    /// A mouse button went down at this physical screen point.
+    MouseDown(i32, i32),
 }
 
 static SENDER: OnceLock<Sender<HotkeyEvent>> = OnceLock::new();
@@ -49,11 +51,17 @@ pub fn start(sender: Sender<HotkeyEvent>) {
 unsafe fn run_hook_loop() {
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, GetMessageW, MSG, SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL,
+        WH_MOUSE_LL,
     };
     let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), None, 0) };
     if let Err(err) = hook {
         crate::logger::log(&format!("keyboard hook failed: {err}"));
         return;
+    }
+    // Clicks outside an unpinned popup close it; popups never take focus, so
+    // there is no focus loss to watch instead.
+    if let Err(err) = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0) } {
+        crate::logger::log(&format!("mouse hook failed: {err}"));
     }
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
@@ -98,6 +106,31 @@ unsafe extern "system" fn hook_proc(
                 }
             } else if message == WM_KEYUP || message == WM_SYSKEYUP {
                 C_DOWN.store(false, Ordering::Relaxed);
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn mouse_proc(
+    code: i32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
+        WM_XBUTTONDOWN,
+    };
+    if code >= 0 {
+        let message = wparam.0 as u32;
+        if matches!(
+            message,
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+        ) {
+            let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+            if let Some(sender) = SENDER.get() {
+                let _ = sender.send(HotkeyEvent::MouseDown(info.pt.x, info.pt.y));
             }
         }
     }
