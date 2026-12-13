@@ -1,9 +1,9 @@
-QuickTranslate 2 — Rust로 처음부터 다시 만든 버전입니다 (시험판).
+QuickTranslate 2 — Rust로 처음부터 다시 만든 버전입니다. v1.x를 대신합니다.
 
 ## 설치
 - `QuickTranslate2.exe` 하나만 받아 원하는 곳(예: `C:\Tools\QuickTranslate2\`)에 두고 실행합니다.
 - v1.10의 설정과 API 키(Windows 자격 증명 관리자)를 그대로 가져옵니다.
-- v1과 함께 켜 두면 `Ctrl+C+C`가 두 번 반응하므로 v1은 종료해 두세요.
+- v1을 쓰던 PC에서는 v1을 종료하고 시작프로그램의 v1 바로가기를 지워 주세요(두 번 반응 방지).
 
 ## 주요 기능
 - `Ctrl+C+C` 번역, 화면 영역 번역(`Ctrl+Shift+X`), 같은 영역 다시(`Ctrl+Shift+R`), 이미지 번역(이미지를 그대로 AI 모델에 보냄)
