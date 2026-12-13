@@ -127,6 +127,44 @@ pub enum Input {
     Image(PngImage),
 }
 
+/// What a popup translated: kept so other models can translate it again.
+pub struct Source {
+    pub input: Input,
+    /// Language code for text (images pick their own direction).
+    pub target: String,
+    /// The Korean→foreign language at the time (for image prompts).
+    pub foreign: String,
+}
+
+impl Source {
+    pub fn system(&self) -> String {
+        match &self.input {
+            Input::Text(_) => system_prompt(&self.target),
+            Input::Image(_) => image_system_prompt(&self.foreign),
+        }
+    }
+
+    pub fn content(&self) -> Content<'_> {
+        match &self.input {
+            Input::Text(text) => Content::Text(text),
+            Input::Image(image) => Content::Image(&image.base64),
+        }
+    }
+
+    pub fn is_image(&self) -> bool {
+        matches!(self.input, Input::Image(_))
+    }
+}
+
+/// USD for one answer from the catalog's per-token prices; None when the
+/// provider gave no token counts or bills a plan (Codex).
+pub fn cost_of(model: &str, usage: crate::sse::Usage) -> Option<f64> {
+    let info = crate::models::lookup(model)?;
+    let (price_in, price_out) = (info.price_in?, info.price_out?);
+    let (tokens_in, tokens_out) = (usage.input?, usage.output?);
+    Some((tokens_in as f64 * price_in + tokens_out as f64 * price_out) / 1_000_000.0)
+}
+
 /// Show a popup and translate `text` in it.
 pub fn translate_text(app: &AppHandle, text: String) {
     start(app, Input::Text(text), None);
@@ -176,9 +214,24 @@ fn start(app: &AppHandle, input: Input, anchor: Option<Region>) {
             return;
         }
     };
+    let source = Arc::new(Source {
+        input,
+        target: target.clone(),
+        foreign: settings.foreign_language.clone(),
+    });
+    popups.set_source(&label, job, source.clone());
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        run_job(&app, &label, job, &input, &target, &settings, &cancel).await;
+        run_job(
+            &app,
+            &label,
+            job,
+            &source.input,
+            &target,
+            &settings,
+            &cancel,
+        )
+        .await;
         app.state::<Popups>().ensure_spare(&app);
     });
 }
@@ -352,14 +405,23 @@ async fn run_job(
             Ok(done) => {
                 let total = attempt_started.elapsed().as_millis() as u64;
                 let shown_model = done.served_model.unwrap_or_else(|| choice.model.clone());
+                let cost = cost_of(&sent.model, done.usage);
                 popups.update(app, label, job, |v| {
                     v.status = "done".into();
                     v.total_ms = Some(total);
                     v.first_ms = Some(done.first_token_ms);
+                    v.cost = cost;
                 });
                 if settings.auto_copy {
                     copy_text(output.trim());
                 }
+                app.state::<crate::history::History>().record(
+                    input,
+                    target,
+                    &shown_model,
+                    sent.effort.clone(),
+                    output.trim(),
+                );
                 store(
                     &engine,
                     cache_key(choice),
@@ -432,4 +494,150 @@ fn store(engine: &Engine, key: String, model: String, text: String) {
         cache.remove(&oldest);
     }
     cache.insert(key, (Instant::now(), model, text));
+}
+
+/// Translate a popup's source again with another model/effort, in a new
+/// column beside it. One attempt, no fallback: it is a comparison.
+pub fn compare(app: &AppHandle, label: &str, choice: ModelChoice) -> Result<(), String> {
+    let popups = app.state::<Popups>();
+    let engine = app.state::<Engine>();
+    let (job, source, popup_cancel) = popups
+        .source(label)
+        .ok_or("비교할 원문이 없습니다 (번역이 끝난 창에서 쓸 수 있습니다)")?;
+    if source.is_image() && crate::models::lookup(&choice.model).is_some_and(|m| !m.image_input) {
+        return Err("이 모델은 이미지를 읽지 못합니다".into());
+    }
+    let id = engine.next_job.fetch_add(1, Ordering::Relaxed) + 1;
+    let sent = crate::models::effective(&choice);
+    popups.update(app, label, job, |v| {
+        v.columns.push(crate::popup::Column {
+            id,
+            model: sent.model.clone(),
+            effort: sent.effort.clone(),
+            status: "waiting".into(),
+            ..Default::default()
+        })
+    });
+    let settings = engine.settings.lock().unwrap().clone();
+    let cancel = popup_cancel.child_token();
+    let app = app.clone();
+    let label = label.to_string();
+    logger::log(&format!(
+        "job={job} compare={id} model={} effort={:?}",
+        sent.model, sent.effort
+    ));
+    tauri::async_runtime::spawn(async move {
+        let engine = app.state::<Engine>();
+        let popups = app.state::<Popups>();
+        let column = |change: &mut dyn FnMut(&mut crate::popup::Column)| {
+            popups.update(&app, &label, job, |v| {
+                if let Some(c) = v.columns.iter_mut().find(|c| c.id == id) {
+                    change(c);
+                }
+            });
+        };
+        let started = Instant::now();
+        let limits = Limits {
+            first_token: Duration::from_secs(settings.first_token_timeout_s.max(1)),
+            stall: Duration::from_secs(settings.stall_timeout_s.max(1)),
+        };
+        let mut first_seen = false;
+        let result = provider::stream(
+            &engine.client,
+            &sent,
+            &source.system(),
+            source.content(),
+            &cancel,
+            limits,
+            |delta| {
+                let first = (!first_seen).then(|| started.elapsed().as_millis() as u64);
+                first_seen = true;
+                column(&mut |c| {
+                    c.status = "streaming".into();
+                    c.text.push_str(delta);
+                    if let Some(ms) = first {
+                        c.first_ms = Some(ms);
+                    }
+                });
+            },
+        )
+        .await;
+        match result {
+            Ok(done) => {
+                let total = started.elapsed().as_millis() as u64;
+                let cost = cost_of(&sent.model, done.usage);
+                column(&mut |c| {
+                    c.status = "done".into();
+                    c.first_ms = Some(done.first_token_ms);
+                    c.total_ms = Some(total);
+                    c.cost = cost;
+                });
+                logger::log(&format!(
+                    "job={job} compare={id} completed first_ms={} total_ms={total}",
+                    done.first_token_ms
+                ));
+            }
+            Err(ProviderError::Cancelled) => {}
+            Err(err) => {
+                logger::log(&format!(
+                    "job={job} compare={id} failed reason={}",
+                    err.log_reason()
+                ));
+                let message = err.user_message();
+                column(&mut |c| {
+                    c.status = "error".into();
+                    c.error = Some(message.clone());
+                });
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Open a saved translation again, ready for comparisons.
+pub fn show_saved(app: &AppHandle, entry: &crate::history::Entry) {
+    let Some(input) = entry.input() else {
+        show_message(app, "이 기록은 그림이 커서 원본을 보관하지 않았습니다");
+        return;
+    };
+    let engine = app.state::<Engine>();
+    let popups = app.state::<Popups>();
+    let settings = engine.settings.lock().unwrap().clone();
+    let job = engine.next_job.fetch_add(1, Ordering::Relaxed) + 1;
+    let image = matches!(input, Input::Image(_));
+    let view = PopupView {
+        status: "done".into(),
+        target_label: if image {
+            String::new()
+        } else {
+            lang::language_label(&entry.target).to_string()
+        },
+        image,
+        model: entry.model.clone(),
+        effort: entry.effort.clone(),
+        text: entry.text.clone(),
+        notice: Some("기록".into()),
+        font_size: settings.font_size,
+        line_height: settings.line_height,
+        ..PopupView::default()
+    };
+    match popups.acquire(app, &settings, job, CancellationToken::new(), view, None) {
+        Ok(label) => popups.set_source(
+            &label,
+            job,
+            Arc::new(Source {
+                input,
+                target: entry.target.clone(),
+                foreign: settings.foreign_language.clone(),
+            }),
+        ),
+        Err(err) => logger::log(&format!("popup acquire failed: {err}")),
+    }
+}
+
+pub fn remove_column(app: &AppHandle, label: &str, id: u64) {
+    let popups = app.state::<Popups>();
+    if let Some(view) = popups.snapshot(label) {
+        popups.update(app, label, view.job, |v| v.columns.retain(|c| c.id != id));
+    }
 }

@@ -86,7 +86,12 @@ pub fn parse_event(data: &str) -> Result<Event, ProviderError> {
     let str_at = |pointer: &str| value.pointer(pointer).and_then(Value::as_str);
     let mut event = Event::default();
     match str_at("/type").unwrap_or_default() {
-        "message_start" => event.model = str_at("/message/model").map(str::to_string),
+        "message_start" => {
+            event.model = str_at("/message/model").map(str::to_string);
+            event.input_tokens = value
+                .pointer("/message/usage/input_tokens")
+                .and_then(Value::as_u64);
+        }
         "content_block_delta" if str_at("/delta/type") == Some("text_delta") => {
             event.text = str_at("/delta/text")
                 .filter(|t| !t.is_empty())
@@ -94,6 +99,11 @@ pub fn parse_event(data: &str) -> Result<Event, ProviderError> {
         }
         "message_delta" if str_at("/delta/stop_reason") == Some("refusal") => {
             return Err(ProviderError::Refused);
+        }
+        "message_delta" => {
+            event.output_tokens = value
+                .pointer("/usage/output_tokens")
+                .and_then(Value::as_u64);
         }
         "message_stop" => event.done = true,
         "error" => {

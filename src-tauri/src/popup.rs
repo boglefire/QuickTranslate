@@ -6,8 +6,8 @@
 //! update can be lost while a page is still loading.
 
 use serde::Serialize;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tokio_util::sync::CancellationToken;
 
@@ -41,6 +41,25 @@ pub struct PopupView {
     pub pinned: bool,
     pub font_size: f64,
     pub line_height: f64,
+    /// Estimated USD for the translation shown (None: unknown or plan-billed).
+    pub cost: Option<f64>,
+    /// The same source translated by other model/effort pairs, side by side.
+    pub columns: Vec<Column>,
+}
+
+/// One comparison translation in a popup.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Column {
+    pub id: u64,
+    pub model: String,
+    pub effort: Option<String>,
+    /// waiting | streaming | done | error
+    pub status: String,
+    pub text: String,
+    pub first_ms: Option<u64>,
+    pub total_ms: Option<u64>,
+    pub error: Option<String>,
+    pub cost: Option<f64>,
 }
 
 struct Slot {
@@ -49,6 +68,8 @@ struct Slot {
     pinned: bool,
     cancel: Option<CancellationToken>,
     view: PopupView,
+    /// What the popup translated, kept for comparisons.
+    source: Option<Arc<crate::engine::Source>>,
 }
 
 #[derive(Default)]
@@ -88,6 +109,7 @@ impl Popups {
             pinned: false,
             cancel: None,
             view: PopupView::default(),
+            source: None,
         });
         Ok(label)
     }
@@ -154,6 +176,7 @@ impl Popups {
                 slot.pinned = settings.pin_new_popups;
             }
             slot.visible = true;
+            slot.source = None;
             slot.view = PopupView {
                 job,
                 pinned: slot.pinned,
@@ -210,6 +233,27 @@ impl Popups {
         }
     }
 
+    /// Remember what a popup's job translated, for comparisons.
+    pub fn set_source(&self, label: &str, job: u64, source: Arc<crate::engine::Source>) {
+        let mut slots = self.slots.lock().unwrap();
+        if let Some(slot) = slots
+            .iter_mut()
+            .find(|s| s.label == label && s.view.job == job)
+        {
+            slot.source = Some(source);
+        }
+    }
+
+    /// The popup's job, source and cancel token (closing the popup cancels).
+    pub fn source(
+        &self,
+        label: &str,
+    ) -> Option<(u64, Arc<crate::engine::Source>, CancellationToken)> {
+        let slots = self.slots.lock().unwrap();
+        let slot = slots.iter().find(|s| s.label == label && s.visible)?;
+        Some((slot.view.job, slot.source.clone()?, slot.cancel.clone()?))
+    }
+
     pub fn snapshot(&self, label: &str) -> Option<PopupView> {
         self.slots
             .lock()
@@ -235,6 +279,7 @@ impl Popups {
                 }
                 slot.visible = false;
                 slot.pinned = false;
+                slot.source = None;
                 slot.view = PopupView::default();
             }
         }
@@ -280,7 +325,25 @@ impl Popups {
                     && y < pos.y + size.height as i32
             })
         });
-        if inside_any {
+        // Our own settings and model picker (opened from a popup) are not "outside".
+        let inside_own = [
+            crate::windows_ui::SETTINGS,
+            crate::windows_ui::PICKER,
+            crate::windows_ui::HISTORY,
+        ]
+        .iter()
+        .filter_map(|label| app.get_webview_window(label))
+        .filter(|window| window.is_visible().unwrap_or(false))
+        .any(|window| {
+            let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+                return false;
+            };
+            x >= pos.x
+                && y >= pos.y
+                && x < pos.x + size.width as i32
+                && y < pos.y + size.height as i32
+        });
+        if inside_any || inside_own {
             return;
         }
         for label in unpinned {

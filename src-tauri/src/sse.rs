@@ -19,6 +19,9 @@ pub struct Event {
     pub model: Option<String>,
     /// The provider marked the end of the answer.
     pub done: bool,
+    /// Tokens billed, when the provider reports them (usually near the end).
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
 }
 
 /// Turns one `data:` payload into an `Event`.
@@ -27,6 +30,14 @@ pub type Parser = fn(&str) -> Result<Event, ProviderError>;
 pub struct Outcome {
     pub first_token_ms: u64,
     pub served_model: Option<String>,
+    pub usage: Usage,
+}
+
+/// Tokens billed for one answer, as far as the provider said.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Usage {
+    pub input: Option<u64>,
+    pub output: Option<u64>,
 }
 
 pub async fn run(
@@ -77,6 +88,7 @@ pub async fn run(
     let mut buffer: Vec<u8> = Vec::new();
     let mut first_token_ms: Option<u64> = None;
     let mut served_model: Option<String> = None;
+    let mut usage = Usage::default();
 
     loop {
         let wait = match first_token_ms {
@@ -107,9 +119,11 @@ pub async fn run(
             };
             let data = data.trim();
             if data == "[DONE]" {
-                return finish(first_token_ms, served_model);
+                return finish(first_token_ms, served_model, usage);
             }
             let event = parse(data)?;
+            usage.input = event.input_tokens.or(usage.input);
+            usage.output = event.output_tokens.or(usage.output);
             if served_model.is_none() {
                 served_model = event.model;
             }
@@ -120,11 +134,11 @@ pub async fn run(
                 on_delta(&text);
             }
             if event.done {
-                return finish(first_token_ms, served_model);
+                return finish(first_token_ms, served_model, usage);
             }
         }
     }
-    finish(first_token_ms, served_model)
+    finish(first_token_ms, served_model, usage)
 }
 
 /// The `error.message` of a JSON error body (OpenRouter, DeepSeek and
@@ -154,11 +168,16 @@ pub fn error_chain(err: &dyn std::error::Error) -> String {
     text
 }
 
-fn finish(first: Option<u64>, served_model: Option<String>) -> Result<Outcome, ProviderError> {
+fn finish(
+    first: Option<u64>,
+    served_model: Option<String>,
+    usage: Usage,
+) -> Result<Outcome, ProviderError> {
     match first {
         Some(first_token_ms) => Ok(Outcome {
             first_token_ms,
             served_model,
+            usage,
         }),
         None => Err(ProviderError::Empty),
     }

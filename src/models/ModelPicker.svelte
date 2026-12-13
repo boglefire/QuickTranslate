@@ -15,6 +15,7 @@
     primary: "기본 모델",
     fallback: "폴백 모델",
     image: "이미지 번역 모델",
+    compare: "비교할 모델",
   };
   const PROVIDERS = ["전체", "OpenRouter", "DeepSeek", "Claude", "Codex"];
   const FAST_MS = 1000;
@@ -52,7 +53,7 @@
     current = context.current;
     selected = context.current;
     // The image slot needs a model that reads images.
-    imageOnly = context.slot === "image";
+    imageOnly = context.slot === "image" || context.slot.endsWith(":image");
     // OpenRouter first; another provider's tab when the current model is there.
     provider = context.current ? providerOf(context.current) : "OpenRouter";
   }
@@ -269,7 +270,7 @@
 <main class="window">
   <header>
     <div class="line">
-      <h1>{SLOT_TITLES[slot] ?? "모델"} 고르기</h1>
+      <h1>{SLOT_TITLES[slot.split(":")[0]] ?? "모델"} 고르기</h1>
       <!-- svelte-ignore a11y_autofocus -->
       <input type="search" placeholder="이름이나 id로 찾기" bind:value={query} autofocus aria-label="모델 검색" />
     </div>

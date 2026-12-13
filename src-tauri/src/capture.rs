@@ -33,6 +33,7 @@ pub struct Rgba {
 }
 
 /// A PNG ready to send, with a stable fingerprint for the result cache.
+#[derive(Clone)]
 pub struct PngImage {
     pub width: u32,
     pub height: u32,

@@ -31,6 +31,72 @@
     keys = state.keys;
   }
 
+  // ---- settings file ----
+  type Preview = { path: string; changes: { label: string; before: string; after: string }[]; has_keys: boolean };
+  let exportKeys = $state(false);
+  let exportPassword = $state("");
+  let exportPassword2 = $state("");
+  let preview = $state<Preview | null>(null);
+  let importPassword = $state("");
+  let busy = $state(false);
+
+  const exportReady = $derived(
+    !exportKeys || (exportPassword.length >= 12 && exportPassword === exportPassword2),
+  );
+  const exportHint = $derived(
+    !exportKeys
+      ? ""
+      : exportPassword.length < 12
+        ? "12자 이상"
+        : exportPassword !== exportPassword2
+          ? "두 칸이 다릅니다"
+          : "이 비밀번호가 없으면 키를 열 수 없습니다",
+  );
+
+  async function doExport() {
+    busy = true;
+    try {
+      const path = await invoke<string | null>("settings_export", {
+        includeKeys: exportKeys,
+        password: exportKeys ? exportPassword : null,
+      });
+      if (path) {
+        showStatus(`저장함: ${path}`);
+        exportPassword = exportPassword2 = "";
+      }
+    } catch (err) {
+      showStatus(String(err), true);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function pickImport() {
+    try {
+      preview = await invoke<Preview | null>("settings_import_preview");
+      importPassword = "";
+    } catch (err) {
+      showStatus(String(err), true);
+    }
+  }
+
+  async function applyImport(withKeys: boolean) {
+    busy = true;
+    try {
+      const result = await invoke<{ keys_saved: string[] }>("settings_import_apply", {
+        password: withKeys ? importPassword : null,
+      });
+      preview = null;
+      importPassword = "";
+      await load();
+      showStatus(result.keys_saved.length ? `가져옴 · 키 ${result.keys_saved.length}개 저장` : "가져옴");
+    } catch (err) {
+      showStatus(String(err), true);
+    } finally {
+      busy = false;
+    }
+  }
+
   async function loadCatalog(force = false) {
     const result = await invoke<Catalog>("models_catalog", { force });
     catalog = new Map(result.models.map((m) => [m.id, m]));
@@ -66,8 +132,11 @@
     const unlisten = listen<{ slot: Slot; id: string }>("qt://model-picked", (event) => {
       choose(event.payload.slot, event.payload.id);
     });
+    // A popup changed the default model or the favorites.
+    const unlistenChanged = listen("qt://settings-changed", () => load());
     return () => {
       unlisten.then((stop) => stop());
+      unlistenChanged.then((stop) => stop());
     };
   });
 
@@ -420,6 +489,72 @@
           </div>
         </div>
       </details>
+
+      <section>
+        <h2>설정 파일</h2>
+        <div class="row">
+          <span class="label">내보내기</span>
+          <div class="control io">
+            <div class="segmented" role="group" aria-label="내보낼 내용">
+              <button aria-pressed={!exportKeys} onclick={() => (exportKeys = false)}>설정만</button>
+              <button aria-pressed={exportKeys} onclick={() => (exportKeys = true)}>API 키 포함</button>
+            </div>
+            <button class="link" onclick={doExport} disabled={busy || !exportReady}>파일로 저장…</button>
+          </div>
+        </div>
+        {#if exportKeys}
+          <div class="row">
+            <span class="label">비밀번호</span>
+            <div class="control io">
+              <input type="password" autocomplete="new-password" placeholder="12자 이상" bind:value={exportPassword} aria-label="키 비밀번호" />
+              <input type="password" autocomplete="new-password" placeholder="한 번 더" bind:value={exportPassword2} aria-label="키 비밀번호 확인" />
+            </div>
+          </div>
+          <p class="hint">{exportHint}. 비밀번호는 어디에도 저장하지 않습니다.</p>
+        {/if}
+        <div class="row">
+          <span class="label">가져오기</span>
+          <div class="control">
+            <button class="link" onclick={pickImport} disabled={busy}>파일 고르기…</button>
+          </div>
+        </div>
+        {#if preview}
+          <div class="import">
+            <p class="muted">
+              {preview.changes.length ? `바뀌는 설정 ${preview.changes.length}개` : "바뀌는 설정이 없습니다"}{preview.has_keys
+                ? " · API 키가 들어 있습니다"
+                : ""}
+            </p>
+            {#if preview.changes.length}
+              <ul>
+                {#each preview.changes as change (change.label)}
+                  <li><span class="muted">{change.label}</span> {change.before} → <strong>{change.after}</strong></li>
+                {/each}
+              </ul>
+            {/if}
+            {#if preview.has_keys}
+              <input
+                type="password"
+                autocomplete="off"
+                placeholder="키 비밀번호"
+                bind:value={importPassword}
+                aria-label="가져올 키의 비밀번호"
+              />
+            {/if}
+            <div class="import-actions">
+              {#if preview.has_keys}
+                <button class="primary-button" onclick={() => applyImport(true)} disabled={busy || !importPassword}>
+                  키와 함께 가져오기
+                </button>
+                <button class="link" onclick={() => applyImport(false)} disabled={busy}>설정만 가져오기</button>
+              {:else}
+                <button class="primary-button" onclick={() => applyImport(false)} disabled={busy}>가져오기</button>
+              {/if}
+              <button class="link" onclick={() => (preview = null)} disabled={busy}>취소</button>
+            </div>
+          </div>
+        {/if}
+      </section>
     </div>
   {/if}
   <footer role="status" class:error={status?.error}>{status?.text ?? ""}</footer>
@@ -438,7 +573,8 @@
   }
 
   section + section,
-  section + details {
+  section + details,
+  details + section {
     border-top: 1px solid var(--faint);
     padding-top: 14px;
   }
@@ -507,6 +643,57 @@
   .trail {
     white-space: nowrap;
     justify-self: end;
+  }
+
+  .control.io {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .control.io input {
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+
+  .link:disabled {
+    color: var(--muted);
+    cursor: default;
+  }
+
+  .import {
+    margin: 4px 0 0 124px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .import p {
+    margin: 0;
+    font-size: 12px;
+  }
+
+  .import ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 180px;
+    overflow-y: auto;
+  }
+
+  .import strong {
+    font-weight: 600;
+  }
+
+  .import-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
 
   .hint {

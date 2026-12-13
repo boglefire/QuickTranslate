@@ -58,6 +58,8 @@ pub struct Settings {
     pub auto_copy: bool,
     /// "system" (follow Windows), "light" or "dark".
     pub theme: String,
+    /// Model + effort pairs starred in the comparison view.
+    pub favorites: Vec<ModelChoice>,
 }
 
 impl Default for Settings {
@@ -79,6 +81,7 @@ impl Default for Settings {
             repeat_hotkey: "Ctrl+Shift+R".into(),
             auto_copy: false,
             theme: "system".into(),
+            favorites: Vec::new(),
         }
     }
 }

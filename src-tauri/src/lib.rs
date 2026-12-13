@@ -3,6 +3,7 @@ mod claude;
 mod clipboard;
 mod codex;
 mod engine;
+mod history;
 mod hotkey;
 mod lang;
 mod logger;
@@ -13,6 +14,7 @@ mod popup;
 mod provider;
 mod secrets;
 mod settings;
+mod settings_io;
 mod sse;
 mod win;
 mod windows_ui;
@@ -48,6 +50,124 @@ fn popup_set_pinned(
     pinned: bool,
 ) {
     popups.set_pinned(&app, window.label(), pinned);
+}
+
+/// Translate this popup's source with another model/effort, beside it.
+#[tauri::command]
+fn compare_run(
+    window: WebviewWindow,
+    app: AppHandle,
+    model: String,
+    effort: Option<String>,
+) -> Result<(), String> {
+    engine::compare(
+        &app,
+        window.label(),
+        settings::ModelChoice::new(&model, effort.as_deref()),
+    )
+}
+
+#[tauri::command]
+fn history_list(history: tauri::State<history::History>) -> Vec<history::Summary> {
+    history.list()
+}
+
+#[tauri::command]
+fn history_open(app: AppHandle, history: tauri::State<history::History>, id: u64) {
+    if let Some(entry) = history.get(id) {
+        engine::show_saved(&app, &entry);
+    }
+}
+
+#[tauri::command]
+fn history_clear(history: tauri::State<history::History>) {
+    history.clear();
+}
+
+#[tauri::command]
+fn model_info(id: String) -> Option<models::ModelInfo> {
+    models::lookup(&id)
+}
+
+#[tauri::command]
+fn compare_remove(window: WebviewWindow, app: AppHandle, id: u64) {
+    engine::remove_column(&app, window.label(), id);
+}
+
+#[derive(serde::Serialize)]
+struct CompareContext {
+    favorites: Vec<settings::ModelChoice>,
+    primary: settings::ModelChoice,
+    image: bool,
+}
+
+#[tauri::command]
+fn compare_context(
+    window: WebviewWindow,
+    engine: tauri::State<Engine>,
+    popups: tauri::State<Popups>,
+) -> CompareContext {
+    let settings = engine.settings.lock().unwrap();
+    let image = popups
+        .source(window.label())
+        .is_some_and(|(_, source, _)| source.is_image());
+    CompareContext {
+        favorites: settings.favorites.clone(),
+        primary: if image {
+            settings
+                .image_model
+                .clone()
+                .unwrap_or_else(|| settings.primary.clone())
+        } else {
+            settings.primary.clone()
+        },
+        image,
+    }
+}
+
+/// Make a compared pair the default (the image model for image sources).
+#[tauri::command]
+fn compare_make_default(
+    app: AppHandle,
+    model: String,
+    effort: Option<String>,
+    image: bool,
+) -> Result<settings::ModelChoice, String> {
+    let choice = settings::ModelChoice::new(&model, effort.as_deref());
+    let saved = windows_ui::change_settings(&app, |s| {
+        if image {
+            s.image_model = Some(choice.clone());
+        } else {
+            s.primary = choice.clone();
+        }
+    })?;
+    logger::log(&format!(
+        "default set from popup: {model} {effort:?} image={image}"
+    ));
+    Ok(if image {
+        saved.image_model.unwrap_or(saved.primary)
+    } else {
+        saved.primary
+    })
+}
+
+/// Star or unstar a model/effort pair; returns the favorites.
+#[tauri::command]
+fn favorite_toggle(
+    app: AppHandle,
+    model: String,
+    effort: Option<String>,
+) -> Result<Vec<settings::ModelChoice>, String> {
+    let choice = settings::ModelChoice::new(&model, effort.as_deref());
+    let saved = windows_ui::change_settings(&app, |s| {
+        let before = s.favorites.len();
+        s.favorites
+            .retain(|f| !(f.model == choice.model && f.effort == choice.effort));
+        if s.favorites.len() == before {
+            s.favorites.push(choice.clone());
+        }
+    })?;
+    Ok(saved.favorites)
 }
 
 #[tauri::command]
@@ -210,6 +330,7 @@ fn register_shortcuts(app: &AppHandle) {
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let translate = MenuItem::with_id(app, "translate", "클립보드 번역", true, None::<&str>)?;
     let region = MenuItem::with_id(app, "region", "영역 번역", true, None::<&str>)?;
+    let recent = MenuItem::with_id(app, "history", "최근 번역", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "설정", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -218,6 +339,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
             &translate,
             &region,
             &PredefinedMenuItem::separator(app)?,
+            &recent,
             &settings,
             &PredefinedMenuItem::separator(app)?,
             &quit,
@@ -239,6 +361,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 app.state::<Overlays>().begin(app);
             }
             "settings" => windows_ui::open_settings(app),
+            "history" => windows_ui::open_history(app),
             "quit" => {
                 codex::shutdown();
                 app.exit(0)
@@ -258,10 +381,13 @@ pub fn run() {
     let interval = settings.trigger_interval_ms;
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
+        .plugin(tauri_plugin_dialog::init())
         .manage(Engine::new(settings))
         .manage(Popups::default())
         .manage(Overlays::default())
         .manage(models::Models::default())
+        .manage(history::History::default())
+        .manage(settings_io::PendingImport::default())
         .manage(windows_ui::Shortcuts::default())
         .manage(windows_ui::PickerSlot::default())
         .invoke_handler(tauri::generate_handler![
@@ -269,6 +395,18 @@ pub fn run() {
             popup_snapshot,
             popup_close,
             popup_set_pinned,
+            compare_run,
+            compare_remove,
+            model_info,
+            history_list,
+            history_open,
+            history_clear,
+            settings_io::settings_export,
+            settings_io::settings_import_preview,
+            settings_io::settings_import_apply,
+            compare_context,
+            compare_make_default,
+            favorite_toggle,
             set_font_size,
             overlay_select,
             overlay_cancel,
@@ -310,6 +448,9 @@ pub fn run() {
             });
             if std::env::var("QT_OPEN_SETTINGS").is_ok() {
                 windows_ui::open_settings(&handle);
+            }
+            if std::env::var("QT_OPEN_HISTORY").is_ok() {
+                windows_ui::open_history(&handle);
             }
             if std::env::var("QT_DEBUG_CLIPBOARD").is_ok() {
                 let delayed = handle.clone();

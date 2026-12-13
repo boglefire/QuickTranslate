@@ -13,6 +13,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 pub const SETTINGS: &str = "settings";
 pub const PICKER: &str = "models";
+pub const HISTORY: &str = "history";
 
 /// The region and repeat-region hotkeys currently registered.
 #[derive(Default)]
@@ -213,6 +214,10 @@ fn apply_theme(app: &AppHandle, setting: &str) {
     }
 }
 
+pub fn open_history(app: &AppHandle) {
+    open_window(app, HISTORY, "최근 번역", (560.0, 640.0));
+}
+
 pub fn open_settings(app: &AppHandle) {
     open_window(app, SETTINGS, "QuickTranslate 설정", (600.0, 760.0));
 }
@@ -224,7 +229,7 @@ pub struct SettingsState {
     keys: BTreeMap<String, bool>,
 }
 
-fn key_name(provider: &str) -> Result<&'static str, String> {
+pub fn key_name(provider: &str) -> Result<&'static str, String> {
     match provider {
         "openrouter" => Ok(secrets::OPENROUTER),
         "deepseek" => Ok(secrets::DEEPSEEK),
@@ -233,7 +238,7 @@ fn key_name(provider: &str) -> Result<&'static str, String> {
     }
 }
 
-fn key_status() -> BTreeMap<String, bool> {
+pub fn key_status() -> BTreeMap<String, bool> {
     ["openrouter", "deepseek", "claude"]
         .into_iter()
         .map(|p| {
@@ -254,12 +259,15 @@ pub fn settings_get(engine: tauri::State<Engine>) -> SettingsState {
 /// Save and apply new settings. Hotkeys that cannot be registered are
 /// reported and the old ones kept; everything else is saved.
 #[tauri::command]
-pub fn settings_save(
-    app: AppHandle,
-    engine: tauri::State<Engine>,
-    popups: tauri::State<Popups>,
-    mut settings: Settings,
-) -> Result<(), String> {
+pub fn settings_save(app: AppHandle, settings: Settings) -> Result<(), String> {
+    apply_settings(&app, settings)
+}
+
+/// Check, save and apply settings (also used by import).
+pub fn apply_settings(app: &AppHandle, mut settings: Settings) -> Result<(), String> {
+    let engine = app.state::<Engine>();
+    let popups = app.state::<Popups>();
+    let app = app.clone();
     let current = engine.settings.lock().unwrap().clone();
     settings.font_size = settings.font_size.clamp(11.0, 32.0);
     settings.line_height = settings.line_height.clamp(1.0, 2.4);
@@ -293,6 +301,21 @@ pub fn settings_save(
         Some(err) => Err(err),
         None => Ok(()),
     }
+}
+
+/// Change settings from outside the settings window (a popup's 기본으로 or
+/// ☆): save, apply, and let an open settings window reload.
+pub fn change_settings(
+    app: &AppHandle,
+    change: impl FnOnce(&mut Settings),
+) -> Result<Settings, String> {
+    let engine = app.state::<Engine>();
+    let mut settings = engine.settings.lock().unwrap().clone();
+    change(&mut settings);
+    settings::save(&settings).map_err(|e| format!("설정을 저장하지 못했습니다: {e}"))?;
+    engine.apply(settings.clone());
+    let _ = app.emit_to(SETTINGS, "qt://settings-changed", ());
+    Ok(settings)
 }
 
 #[tauri::command]
@@ -335,8 +358,13 @@ pub async fn picker_open(
     slot: tauri::State<'_, PickerSlot>,
     which: String,
 ) -> Result<(), String> {
+    // Popups stay on top; a picker opened from one must not hide behind it.
+    let on_top = which.starts_with("compare:");
     *slot.0.lock().unwrap() = which;
     open_window(&app, PICKER, "모델 고르기", (1080.0, 700.0));
+    if let Some(window) = app.get_webview_window(PICKER) {
+        let _ = window.set_always_on_top(on_top);
+    }
     Ok(())
 }
 
@@ -357,6 +385,7 @@ pub fn picker_context(
         "primary" => Some(settings.primary.model.clone()),
         "fallback" => Some(settings.fallback.model.clone()),
         "image" => settings.image_model.as_ref().map(|m| m.model.clone()),
+        // "compare:<popup label>:<text|image>"
         _ => None,
     };
     PickerContext { slot, current }
@@ -372,11 +401,19 @@ struct Picked {
 #[tauri::command]
 pub fn picker_choose(app: AppHandle, slot: tauri::State<PickerSlot>, id: String) {
     let slot = slot.0.lock().unwrap().clone();
-    let _ = app.emit_to(SETTINGS, "qt://model-picked", Picked { slot, id });
+    // A comparison in a popup asked for the model.
+    let target = slot
+        .strip_prefix("compare:")
+        .and_then(|rest| rest.split(':').next())
+        .map(str::to_string);
+    let to = target.clone().unwrap_or_else(|| SETTINGS.to_string());
+    let _ = app.emit_to(to.as_str(), "qt://model-picked", Picked { slot, id });
     if let Some(window) = app.get_webview_window(PICKER) {
         crate::win::hide(&window);
     }
-    if let Some(window) = app.get_webview_window(SETTINGS) {
+    if target.is_none()
+        && let Some(window) = app.get_webview_window(SETTINGS)
+    {
         let _ = window.set_focus();
     }
 }

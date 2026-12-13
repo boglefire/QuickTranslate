@@ -148,6 +148,7 @@ pub struct StreamResult {
     /// Full model string (with provider prefix) the provider reports it ran,
     /// when different from the request.
     pub served_model: Option<String>,
+    pub usage: crate::sse::Usage,
 }
 
 pub struct Limits {
@@ -189,6 +190,7 @@ pub async fn stream(
     let result = sse::run(request, cancel, limits, parse, on_delta).await?;
     Ok(StreamResult {
         first_token_ms: result.first_token_ms,
+        usage: result.usage,
         served_model: result
             .served_model
             .filter(|served| served != id)

@@ -23,6 +23,8 @@ fn base_body(id: &str, choice: &ModelChoice, system: &str, content: Content) -> 
     let mut body = json!({
         "model": id,
         "stream": true,
+        // The last chunk then carries the tokens billed (for the cost shown).
+        "stream_options": {"include_usage": true},
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": user_content(content)},
@@ -116,6 +118,12 @@ pub fn parse_event(data: &str) -> Result<Event, ProviderError> {
             .and_then(Value::as_str)
             .map(str::to_string),
         done: false,
+        input_tokens: value
+            .pointer("/usage/prompt_tokens")
+            .and_then(Value::as_u64),
+        output_tokens: value
+            .pointer("/usage/completion_tokens")
+            .and_then(Value::as_u64),
     })
 }
 
