@@ -62,7 +62,7 @@ impl Popups {
             .inner_size(INITIAL_WIDTH, INITIAL_HEIGHT)
             .min_inner_size(240.0, 72.0)
             .decorations(false)
-            .shadow(true)
+            .shadow(false)
             .always_on_top(true)
             .skip_taskbar(true)
             .resizable(true)

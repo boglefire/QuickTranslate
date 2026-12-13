@@ -187,6 +187,8 @@
     display: flex;
     flex-direction: column;
     padding: 14px 18px 8px;
+    /* No window shadow, so a hairline keeps the edge visible on any background. */
+    box-shadow: inset 0 0 0 1px var(--line);
   }
 
   .grip {
