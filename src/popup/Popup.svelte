@@ -41,6 +41,18 @@
   let lastProgrammaticResize = 0;
   let followBottom = true;
 
+  // The panel's edges must sit on whole device pixels, or the 1px edge line
+  // lands between pixels and looks thinner on one side (e.g. at 150% scaling
+  // a window 187 px tall is 124.67 CSS px). Snap the panel size down.
+  const snapped = () => {
+    const ratio = window.devicePixelRatio || 1;
+    return {
+      width: Math.floor(window.innerWidth * ratio) / ratio,
+      height: Math.floor(window.innerHeight * ratio) / ratio,
+    };
+  };
+  let frame = $state(snapped());
+
   const shortModel = (model: string) => model.split("/").pop() ?? model;
   const seconds = (ms: number) => (ms / 1000).toFixed(1) + "초";
 
@@ -152,12 +164,14 @@
   });
 </script>
 
-<svelte:window onkeydown={onKey} onwheel={onWheel} />
+<svelte:window onkeydown={onKey} onwheel={onWheel} onresize={() => (frame = snapped())} />
 
 {#if view}
   <main
     class="popup"
     data-tauri-drag-region
+    style:width="{frame.width}px"
+    style:height="{frame.height}px"
     style:--size="{view.font_size}px"
     style:--leading={view.line_height}
   >
@@ -194,7 +208,6 @@
 <style>
   .popup {
     position: relative;
-    height: 100vh;
     display: flex;
     flex-direction: column;
     padding: 14px 18px 8px;
