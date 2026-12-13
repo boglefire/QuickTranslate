@@ -26,7 +26,19 @@
   background: var(--faint);
 }
 
+/* Full width: the buttons share the row. */
+.segmented.fill {
+  display: flex;
+  width: 100%;
+}
+
+.segmented.fill button {
+  flex: 1 1 0;
+  padding: 2px 6px;
+}
+
 .segmented button {
+  white-space: nowrap;
   min-height: 26px;
   padding: 2px 10px;
   border: 0;

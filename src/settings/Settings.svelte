@@ -142,7 +142,7 @@
 {#snippet modelRow(slot: Slot, label: string)}
   {@const choice = choiceFor(slot)}
   {@const info = choice ? catalog.get(choice.model) : undefined}
-  <div class="row">
+  <div class="row aligned">
     <span class="label">{label}</span>
     <div class="control">
       <button class="model" onclick={() => pick(slot)}>
@@ -157,7 +157,9 @@
         {/if}
         <svg class="chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5l4.5 4.5L6 12.5" /></svg>
       </button>
-      {#if slot !== "primary" && choice && choice.model}
+    </div>
+    {#if slot !== "primary" && choice && choice.model}
+      <div class="trail">
         <button
           class="link"
           title={slot === "image" ? "이미지도 기본 모델로 번역" : "폴백 쓰지 않기"}
@@ -167,18 +169,18 @@
             else settings.fallback = { model: "", effort: null, temperature: null, top_p: null };
           }}>해제</button
         >
-      {/if}
-    </div>
+      </div>
+    {/if}
   </div>
   {#if choice && choice.model}
     {@const { info: model, options } = effortOptions(choice)}
-    <div class="row sub">
+    <div class="row sub aligned">
       <span class="label">effort</span>
       <div class="control">
         {#if model && model.efforts.length === 0}
           <span class="muted">이 모델은 effort를 고를 수 없습니다</span>
         {:else}
-          <div class="segmented" role="group" aria-label="{label} effort">
+          <div class="segmented fill" role="group" aria-label="{label} effort">
             {#each options as effort (effort)}
               {@const unsupported = !!model && !model.efforts.includes(effort)}
               <!-- Nothing chosen: the lowest level the model takes is used. -->
@@ -186,16 +188,15 @@
                 class:unsupported
                 aria-pressed={choice.effort === effort ||
                   (choice.effort === null && !!model && effort === model.efforts[0])}
-                title={unsupported ? "이 모델이 지원하지 않는 값" : undefined}
+                title={unsupported
+                  ? "이 모델이 지원하지 않는 값"
+                  : model?.default_effort === effort
+                    ? "모델이 정한 기본값"
+                    : undefined}
                 onclick={() => (choice.effort = effort)}>{effortLabel(effort, !!model?.effort_toggle)}</button
               >
             {/each}
           </div>
-          {#if model?.default_effort && model.efforts.includes(model.default_effort)}
-            <span class="model-default" title="effort를 보내지 않을 때 모델이 쓰는 값"
-              >모델 기본 {effortLabel(model.default_effort, model.effort_toggle)}</span
-            >
-          {/if}
         {/if}
       </div>
     </div>
@@ -217,7 +218,7 @@
         <h2>API 키</h2>
         {#each KEY_ROWS as [provider, name] (provider)}
           <form
-            class="row"
+            class="row aligned"
             onsubmit={(event) => {
               event.preventDefault();
               saveKey(provider);
@@ -234,11 +235,12 @@
                 bind:value={keyDrafts[provider]}
                 onblur={() => saveKey(provider)}
               />
-              {#if keys[provider]}
-                <span class="dot" title="저장됨"></span>
-                <button type="button" class="link" onclick={() => deleteKey(provider)}>지우기</button>
-              {/if}
             </div>
+            {#if keys[provider]}
+              <div class="trail">
+                <button type="button" class="link" onclick={() => deleteKey(provider)}>지우기</button>
+              </div>
+            {/if}
           </form>
         {/each}
         <div class="row">
@@ -466,7 +468,9 @@
 
   .row {
     display: grid;
-    grid-template-columns: 112px 1fr;
+    /* label | control | one short action (해제, 지우기), so every control
+       ends at the same right edge. */
+    grid-template-columns: 112px minmax(0, 1fr) 52px;
     align-items: center;
     gap: 12px;
     min-height: 38px;
@@ -493,6 +497,16 @@
     flex-wrap: wrap;
     gap: 8px;
     min-width: 0;
+  }
+
+  /* Rows without an action use the action column too. */
+  .row:not(.aligned) > .control:last-child {
+    grid-column: 2 / -1;
+  }
+
+  .trail {
+    white-space: nowrap;
+    justify-self: end;
   }
 
   .hint {
@@ -535,12 +549,6 @@
     color: var(--muted);
   }
 
-  .model-default {
-    font-size: 12px;
-    color: var(--muted);
-    white-space: nowrap;
-  }
-
   .model-meta {
     grid-row: 2;
     font-size: 12px;
@@ -566,13 +574,6 @@
   input[type="password"] {
     flex: 1;
     min-width: 0;
-  }
-
-  .dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--accent);
   }
 
   .keys {
