@@ -419,6 +419,29 @@ mod live {
         assert!(out.contains("마을"));
     }
 
+    /// Translate QT_TEST_SOURCE (a file) with every "model|effort" in
+    /// QT_TEST_MODELS (";"-separated) into QT_TEST_OUT/<n>.txt, for comparing.
+    #[tokio::test]
+    #[ignore]
+    async fn live_translate_file() {
+        let source = std::fs::read_to_string(std::env::var("QT_TEST_SOURCE").unwrap()).unwrap();
+        let out_dir = std::path::PathBuf::from(std::env::var("QT_TEST_OUT").unwrap());
+        let models = std::env::var("QT_TEST_MODELS").unwrap();
+        for (n, spec) in models.split(';').enumerate() {
+            let (model, effort) = spec.split_once('|').unwrap_or((spec, ""));
+            let effort = (!effort.is_empty()).then_some(effort);
+            let started = std::time::Instant::now();
+            let text = match translate(model, effort, &source).await {
+                Ok((out, first)) => format!(
+                    "{model} {effort:?} first={first}ms total={}ms\n\n{out}",
+                    started.elapsed().as_millis()
+                ),
+                Err(err) => format!("{model} {effort:?} ERR {err:?}"),
+            };
+            std::fs::write(out_dir.join(format!("{n}.txt")), text).unwrap();
+        }
+    }
+
     /// Sources that read like requests must come back translated, not answered.
     #[tokio::test]
     #[ignore]
