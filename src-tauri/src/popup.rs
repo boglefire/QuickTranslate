@@ -193,7 +193,7 @@ impl Popups {
             }
         }
         if let Some(window) = app.get_webview_window(label) {
-            let _ = window.hide();
+            hide_window(&window);
         }
         self.emit(app, label);
     }
@@ -270,6 +270,27 @@ fn show_without_focus(window: &tauri::WebviewWindow) {
             let _ = window.show();
         }
     }
+}
+
+/// Windows are shown with raw ShowWindow (to avoid stealing focus), so Tauri
+/// still thinks they are hidden and its own hide() is a no-op. Hide the same way.
+#[cfg(windows)]
+fn hide_window(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+    match window.hwnd() {
+        Ok(handle) => unsafe {
+            let _ = ShowWindow(HWND(handle.0), SW_HIDE);
+        },
+        Err(_) => {
+            let _ = window.hide();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_window(window: &tauri::WebviewWindow) {
+    let _ = window.hide();
 }
 
 #[cfg(not(windows))]
