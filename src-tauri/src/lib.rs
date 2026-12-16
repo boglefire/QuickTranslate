@@ -4,6 +4,8 @@ mod claude;
 mod clipboard;
 mod codex;
 mod engine;
+#[cfg(test)]
+mod eval;
 mod history;
 mod hotkey;
 mod lang;

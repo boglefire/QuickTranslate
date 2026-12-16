@@ -1,0 +1,14 @@
+## Configuring retries
+
+By default, the client retries a failed request up to **3 times** with exponential backoff. You can override this per call:
+
+```python
+client.fetch("/orders", retries=5, backoff=0.5)
+```
+
+- `retries`: maximum number of attempts after the first one. Set it to `0` to disable retries.
+- `backoff`: base delay in seconds. The actual delay doubles after each attempt and is capped at 30 seconds.
+
+> **Note:** Requests that fail with a 4xx status code are never retried, because repeating them would not change the outcome.
+
+See https://example.com/docs/retries for the full list of retryable errors.
