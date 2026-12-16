@@ -391,6 +391,10 @@ pub async fn picker_open(
 pub struct PickerContext {
     slot: String,
     current: Option<String>,
+    /// Models the settings use now (primary, fallback, image).
+    in_use: Vec<String>,
+    /// Models starred for comparison (any effort).
+    starred: Vec<String>,
 }
 
 #[tauri::command]
@@ -407,7 +411,35 @@ pub fn picker_context(
         // "compare:<popup label>:<text|image>"
         _ => None,
     };
-    PickerContext { slot, current }
+    let mut in_use = vec![settings.primary.model.clone(), settings.fallback.model.clone()];
+    in_use.extend(settings.image_model.as_ref().map(|m| m.model.clone()));
+    let mut starred: Vec<String> = settings.favorites.iter().map(|f| f.model.clone()).collect();
+    starred.dedup();
+    PickerContext {
+        slot,
+        current,
+        in_use,
+        starred,
+    }
+}
+
+/// Star or unstar a model from the picker. Starring adds it to the comparison
+/// favorites at the model's default effort; unstarring removes every favorite
+/// of that model. Returns the starred models.
+#[tauri::command]
+pub fn favorite_model(app: AppHandle, model: String, on: bool) -> Result<Vec<String>, String> {
+    let saved = change_settings(&app, |s| {
+        if on {
+            if !s.favorites.iter().any(|f| f.model == model) {
+                s.favorites.push(crate::settings::ModelChoice::new(&model, None));
+            }
+        } else {
+            s.favorites.retain(|f| f.model != model);
+        }
+    })?;
+    let mut starred: Vec<String> = saved.favorites.iter().map(|f| f.model.clone()).collect();
+    starred.dedup();
+    Ok(starred)
 }
 
 #[derive(Clone, Serialize)]

@@ -31,14 +31,80 @@
   let current = $state<string | null>(null);
   let selected = $state<string | null>(null);
 
+  let inUse = $state<string[]>([]);
+  let starred = $state<string[]>([]);
+
   let query = $state("");
   let provider = $state("OpenRouter");
   let imageOnly = $state(false);
-  let freeOnly = $state(false);
-  let effortOnly = $state(false);
-  let fastOnly = $state(false);
-  let maxPrice = $state("");
-  let minContext = $state("");
+
+  // Filters kept between openings (this PC only).
+  type Filters = {
+    freeOnly: boolean;
+    effortOnly: boolean;
+    thinkOff: boolean;
+    fastOnly: boolean;
+    usedOnly: boolean;
+    hideVariants: boolean;
+    vendor: string;
+    released: string;
+    /** A number input: empty is "" or null. */
+    maxPrice: string | number | null;
+    minContext: string;
+  };
+  const DEFAULT_FILTERS: Filters = {
+    freeOnly: false,
+    effortOnly: false,
+    thinkOff: false,
+    fastOnly: false,
+    usedOnly: false,
+    hideVariants: true,
+    vendor: "",
+    released: "",
+    maxPrice: "",
+    minContext: "",
+  };
+  const FILTERS_KEY = "qt.picker.filters";
+  function savedFilters(): Filters {
+    try {
+      return { ...DEFAULT_FILTERS, ...JSON.parse(localStorage.getItem(FILTERS_KEY) ?? "{}") };
+    } catch {
+      return { ...DEFAULT_FILTERS };
+    }
+  }
+  let f = $state<Filters>(savedFilters());
+  $effect(() => {
+    localStorage.setItem(FILTERS_KEY, JSON.stringify(f));
+  });
+  /** The price cap, or null when the box is empty. */
+  const priceCap = $derived(
+    f.maxPrice === null || f.maxPrice === "" || !Number.isFinite(Number(f.maxPrice)) ? null : Number(f.maxPrice),
+  );
+  const filtersChanged = $derived(
+    (Object.keys(DEFAULT_FILTERS) as (keyof Filters)[]).some((k) =>
+      k === "maxPrice" ? priceCap !== null : f[k] !== DEFAULT_FILTERS[k],
+    ),
+  );
+
+  // Minimum context per choice, a little under the round number so 127,072 or
+  // 1,047,576 still count as 128K or 1M.
+  const CONTEXTS: [string, string][] = [
+    ["", "전체"],
+    ["30000", "32K"],
+    ["60000", "64K"],
+    ["120000", "128K"],
+    ["190000", "200K"],
+    ["250000", "256K"],
+    ["390000", "400K"],
+    ["1000000", "1M"],
+    ["1900000", "2M"],
+  ];
+  const RELEASED: [string, string][] = [
+    ["", "전체"],
+    ["30", "1개월"],
+    ["90", "3개월"],
+    ["180", "6개월"],
+  ];
 
   let sortKey = $state<SortKey>("created");
   let sortDir = $state<"ascending" | "descending">("descending");
@@ -48,9 +114,13 @@
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
   async function loadContext() {
-    const context = await invoke<{ slot: string; current: string | null }>("picker_context");
+    const context = await invoke<{ slot: string; current: string | null; in_use: string[]; starred: string[] }>(
+      "picker_context",
+    );
     slot = context.slot;
     current = context.current;
+    inUse = context.in_use;
+    starred = context.starred;
     selected = context.current;
     // The image slot needs a model that reads images.
     imageOnly = context.slot === "image" || context.slot.endsWith(":image");
@@ -84,13 +154,12 @@
   }
 
   function resetFilters() {
-    query = "";
-    provider = "OpenRouter";
-    freeOnly = false;
-    effortOnly = false;
-    fastOnly = false;
-    maxPrice = "";
-    minContext = "";
+    f = { ...DEFAULT_FILTERS };
+  }
+
+  async function toggleStar(event: MouseEvent, id: string) {
+    event.stopPropagation();
+    starred = await invoke<string[]>("favorite_model", { model: id, on: !starred.includes(id) });
   }
 
   /** Get everything for the current slot in place, then show the window. */
@@ -109,7 +178,7 @@
     prepareAndShow(true);
     // Reopened (the window is kept hidden between uses), maybe for another slot.
     const unlisten = listen("qt://picker-slot", () => {
-      resetFilters();
+      query = "";
       prepareAndShow(false);
     });
     return () => {
@@ -117,23 +186,56 @@
     };
   });
 
-  const words = $derived(query.toLowerCase().split(/\s+/).filter(Boolean));
+  /** Who made the model: the OpenRouter id's first part, or the API's maker. */
+  function vendorOf(m: ModelInfo): string {
+    if (m.provider === "Claude") return "anthropic";
+    if (m.provider === "DeepSeek") return "deepseek";
+    if (m.provider === "Codex") return "openai";
+    return providerId(m.id).split("/")[0].replace(/^~/, "");
+  }
 
-  const filtered = $derived(
+  /** `:free`, `:tee`… variants and `~…-latest` aliases of another model. */
+  const isVariant = (m: ModelInfo) => m.provider === "OpenRouter" && /(:[a-z-]+$)|\/~/.test(m.id);
+
+  const words = $derived(query.toLowerCase().split(/\s+/).filter(Boolean));
+  const now = Date.now() / 1000;
+
+  // Provider and search first; the vendor list is built from what is left.
+  const byProvider = $derived(
     models.filter((m) => {
       if (provider !== "전체" && m.provider !== provider) return false;
-      if (imageOnly && !m.image_input) return false;
-      if (freeOnly && !(m.price_in === 0 && m.price_out === 0)) return false;
-      if (effortOnly && m.efforts.length === 0) return false;
-      if (maxPrice && !(m.price_out !== null && m.price_out <= Number(maxPrice))) return false;
-      if (minContext && !(m.context !== null && m.context >= Number(minContext))) return false;
-      if (fastOnly) {
-        const latency = speeds.get(m.id)?.latency_ms;
-        if (latency == null || latency > FAST_MS) return false;
-      }
       if (words.length) {
         const haystack = `${m.name} ${m.id}`.toLowerCase();
         if (!words.every((w) => haystack.includes(w))) return false;
+      }
+      return true;
+    }),
+  );
+
+  const vendors = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const m of byProvider) counts.set(vendorOf(m), (counts.get(vendorOf(m)) ?? 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1] || collator.compare(a[0], b[0]));
+  });
+
+  const filtered = $derived(
+    byProvider.filter((m) => {
+      // The model the slot uses now always stays in view.
+      if (m.id === current) return true;
+      const kept = inUse.includes(m.id) || starred.includes(m.id);
+      if (imageOnly && !m.image_input) return false;
+      if (f.usedOnly && !kept) return false;
+      if (f.hideVariants && !kept && isVariant(m)) return false;
+      if (f.vendor && vendorOf(m) !== f.vendor) return false;
+      if (f.freeOnly && !(m.price_in === 0 && m.price_out === 0)) return false;
+      if (f.effortOnly && m.efforts.length === 0) return false;
+      if (f.thinkOff && !m.efforts.some((e) => e === "none" || e === "minimal")) return false;
+      if (f.released && !(m.created !== null && now - m.created <= Number(f.released) * 86400)) return false;
+      if (priceCap !== null && !(m.price_out !== null && m.price_out <= priceCap)) return false;
+      if (f.minContext && !(m.context !== null && m.context >= Number(f.minContext))) return false;
+      if (f.fastOnly) {
+        const latency = speeds.get(m.id)?.latency_ms;
+        if (latency == null || latency > FAST_MS) return false;
       }
       return true;
     }),
@@ -280,32 +382,75 @@
           <button aria-pressed={provider === name} onclick={() => (provider = name)}>{name}</button>
         {/each}
       </div>
-      <span class="divider"></span>
+    </div>
+    <div class="line filters">
       <button class="chip" aria-pressed={imageOnly} onclick={() => (imageOnly = !imageOnly)}>이미지 입력</button>
-      <button class="chip" aria-pressed={freeOnly} onclick={() => (freeOnly = !freeOnly)}>무료</button>
-      <button class="chip" aria-pressed={effortOnly} onclick={() => (effortOnly = !effortOnly)}>effort 지원</button>
+      <button class="chip" aria-pressed={f.freeOnly} onclick={() => (f.freeOnly = !f.freeOnly)}>무료</button>
+      <button class="chip" aria-pressed={f.effortOnly} onclick={() => (f.effortOnly = !f.effortOnly)}>effort 지원</button>
       <button
         class="chip"
-        aria-pressed={fastOnly}
-        title="OpenRouter에서 최근 30분 첫 응답이 {FAST_MS / 1000}초 이하"
-        onclick={() => (fastOnly = !fastOnly)}>빠른 모델</button
+        aria-pressed={f.thinkOff}
+        title="effort를 none이나 minimal로 보낼 수 있는 모델"
+        onclick={() => (f.thinkOff = !f.thinkOff)}>생각 끄기 가능</button
       >
+      <button
+        class="chip"
+        aria-pressed={f.fastOnly}
+        title="OpenRouter에서 최근 30분 첫 응답이 {FAST_MS / 1000}초 이하"
+        onclick={() => (f.fastOnly = !f.fastOnly)}>빠른 모델</button
+      >
+      <button
+        class="chip"
+        aria-pressed={f.usedOnly}
+        title="기본·폴백·이미지 모델과 ☆ 한 모델"
+        onclick={() => (f.usedOnly = !f.usedOnly)}>사용 중</button
+      >
+      <button
+        class="chip"
+        aria-pressed={f.hideVariants}
+        title=":free, :tee 같은 변형과 ~latest 별칭을 숨김"
+        onclick={() => (f.hideVariants = !f.hideVariants)}>변형 숨기기</button
+      >
+    </div>
+    <div class="line filters">
       <label class="select">
-        <span class="muted">출력 가격</span>
-        <select bind:value={maxPrice}>
+        <span class="muted">제작사</span>
+        <select bind:value={f.vendor}>
           <option value="">전체</option>
-          <option value="1">$1 이하</option>
-          <option value="5">$5 이하</option>
-          <option value="20">$20 이하</option>
+          {#each vendors as [name, count] (name)}
+            <option value={name}>{name} ({count})</option>
+          {/each}
+          {#if f.vendor && !vendors.some(([name]) => name === f.vendor)}
+            <option value={f.vendor}>{f.vendor} (0)</option>
+          {/if}
         </select>
       </label>
       <label class="select">
+        <span class="muted">공개</span>
+        <select bind:value={f.released}>
+          {#each RELEASED as [value, text] (value)}
+            <option {value}>{value ? `${text} 이내` : text}</option>
+          {/each}
+        </select>
+      </label>
+      <label class="select">
+        <span class="muted">출력 가격</span>
+        <input
+          class="price"
+          type="number"
+          min="0"
+          step="0.05"
+          placeholder="전체"
+          bind:value={f.maxPrice}
+          aria-label="출력 가격 상한 (100만 토큰당 달러)"
+        /><span class="muted">$ 이하</span>
+      </label>
+      <label class="select">
         <span class="muted">context</span>
-        <select bind:value={minContext}>
-          <option value="">전체</option>
-          <option value="32000">32K 이상</option>
-          <option value="128000">128K 이상</option>
-          <option value="1000000">1M 이상</option>
+        <select bind:value={f.minContext}>
+          {#each CONTEXTS as [value, text] (value)}
+            <option {value}>{value ? `${text} 이상` : text}</option>
+          {/each}
         </select>
       </label>
     </div>
@@ -315,6 +460,7 @@
     <table>
       <caption id="models-caption" class="visually-hidden">모델 목록</caption>
       <colgroup>
+        <col style="width: 34px" />
         <col />
         <col style="width: 104px" />
         <col style="width: 112px" />
@@ -326,6 +472,7 @@
       </colgroup>
       <thead>
         <tr>
+          <th scope="col" class="star-col"><span class="visually-hidden">즐겨찾기</span></th>
           {#each COLUMNS as [key, label, kind] (key)}
             <th scope="col" class={kind} aria-sort={sortKey === key ? sortDir : undefined}>
               <button type="button" title="눌러서 정렬" onclick={() => sortBy(key)}>
@@ -345,6 +492,16 @@
             onclick={() => (selected = m.id)}
             ondblclick={() => choose(m.id)}
           >
+            <td class="star-col">
+              <button
+                class="star"
+                class:on={starred.includes(m.id)}
+                aria-pressed={starred.includes(m.id)}
+                title={starred.includes(m.id) ? "비교 즐겨찾기에서 빼기" : "비교 즐겨찾기에 넣기"}
+                onclick={(event) => toggleStar(event, m.id)}
+                ondblclick={(event) => event.stopPropagation()}>{starred.includes(m.id) ? "★" : "☆"}</button
+              >
+            </td>
             <td class="name">
               <span class="model-name">{shortName(m)}</span>
               {#if m.id === current}<span class="tag">현재</span>{/if}
@@ -385,6 +542,7 @@
       {:else}
         {rows.length}개 · 목록 {minutesAgo}분 전
         <button class="link" onclick={() => loadCatalog(true)}>새로 고침</button>
+        {#if filtersChanged}<button class="link" onclick={resetFilters}>필터 초기화</button>{/if}
         {#if errors.length}<span class="error" title={errors.join("\n")}>· 일부 제공자를 읽지 못했습니다</span>{/if}
         {#if missingKeys.length}<span>· {missingKeys.join("·")} 키를 넣으면 목록에 나옵니다</span>{/if}
       {/if}
@@ -610,5 +768,40 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .star-col {
+    width: 34px;
+    padding-left: 8px;
+    padding-right: 0;
+    text-align: center;
+  }
+
+  .star {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0;
+  }
+
+  tr:hover .star,
+  tr[aria-selected="true"] .star,
+  .star:focus-visible,
+  .star.on {
+    opacity: 1;
+  }
+
+  .star.on {
+    color: var(--accent);
+  }
+
+  .price {
+    width: 72px;
   }
 </style>
