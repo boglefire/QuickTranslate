@@ -26,6 +26,14 @@ export type Settings = {
   run_at_login: boolean;
   popup_width: number;
   popup_max_height: number;
+  routing: Routing;
+};
+
+export type Routing = {
+  sort: "" | "price" | "throughput" | "latency";
+  precision: "" | "no4bit" | "full";
+  no_data_collection: boolean;
+  sticky: boolean;
 };
 
 export type SettingsState = {

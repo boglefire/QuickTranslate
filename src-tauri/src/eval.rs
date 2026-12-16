@@ -226,6 +226,10 @@ async fn eval_run() {
                     Ok(r) => (Some(r.first_token_ms), r.usage.input, r.usage.output, None),
                     Err(e) => (None, None, None, Some(format!("{e:?}"))),
                 };
+                let (served_by, cache_read, cost) = match &result {
+                    Ok(r) => (r.provider.clone(), r.usage.cache_read, r.usage.cost),
+                    Err(_) => (None, None, None),
+                };
                 println!(
                     "{variant} {} {} {:?}: {} ms{}",
                     case["id"].as_str().unwrap(),
@@ -241,6 +245,7 @@ async fn eval_run() {
                     "variant": variant, "case": case["id"], "model": choice.model,
                     "effort": choice.effort, "first_ms": first_ms, "total_ms": total_ms,
                     "tokens_in": tokens_in, "tokens_out": tokens_out, "error": error,
+                    "provider": served_by, "cache_read": cache_read, "cost": cost,
                     "translation": text,
                 })
             }

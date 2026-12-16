@@ -37,7 +37,9 @@ fn body_for(
         "model": id,
         "max_tokens": MAX_TOKENS,
         "stream": true,
-        "system": system,
+        // The fixed instructions are cached (5 minutes, refreshed on each hit);
+        // the text to translate after them changes every time.
+        "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
         "messages": [{"role": "user", "content": user}],
     });
     match choice.effort.as_deref().filter(|e| !e.is_empty()) {
@@ -88,9 +90,16 @@ pub fn parse_event(data: &str) -> Result<Event, ProviderError> {
     match str_at("/type").unwrap_or_default() {
         "message_start" => {
             event.model = str_at("/message/model").map(str::to_string);
-            event.input_tokens = value
-                .pointer("/message/usage/input_tokens")
-                .and_then(Value::as_u64);
+            let count = |key: &str| {
+                value
+                    .pointer(&format!("/message/usage/{key}"))
+                    .and_then(Value::as_u64)
+            };
+            event.cache_read = count("cache_read_input_tokens").filter(|n| *n > 0);
+            event.cache_write = count("cache_creation_input_tokens").filter(|n| *n > 0);
+            // input_tokens leaves out the cached part; count every input token.
+            event.input_tokens = count("input_tokens")
+                .map(|n| n + event.cache_read.unwrap_or(0) + event.cache_write.unwrap_or(0));
         }
         "content_block_delta" if str_at("/delta/type") == Some("text_delta") => {
             event.text = str_at("/delta/text")
@@ -135,7 +144,8 @@ mod tests {
             None,
         );
         assert_eq!(b["model"], "claude-haiku-5-5");
-        assert_eq!(b["system"], "sys");
+        assert_eq!(b["system"][0]["text"], "sys");
+        assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
         assert_eq!(b["thinking"]["type"], "disabled");
         assert!(b.get("temperature").is_none());
         assert!(b.get("top_p").is_none());

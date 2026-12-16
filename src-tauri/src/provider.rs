@@ -149,6 +149,8 @@ pub struct StreamResult {
     /// Full model string (with provider prefix) the provider reports it ran,
     /// when different from the request.
     pub served_model: Option<String>,
+    /// Upstream provider that served it (OpenRouter), for the log.
+    pub provider: Option<String>,
     pub usage: crate::sse::Usage,
 }
 
@@ -192,6 +194,7 @@ pub async fn stream(
     Ok(StreamResult {
         first_token_ms: result.first_token_ms,
         usage: result.usage,
+        provider: result.provider,
         served_model: result
             .served_model
             .filter(|served| served != id)
@@ -382,6 +385,55 @@ mod live {
 
     /// Translate one image with several models: QT_TEST_PNG, QT_TEST_MODELS
     /// ("model|effort;..."), outputs to QT_TEST_OUT/<n>.txt.
+    /// Two short translations in a row per model, with the app's routing
+    /// (sticky session): prints the provider and the cached input tokens.
+    #[tokio::test]
+    #[ignore]
+    async fn live_routing_and_cache() {
+        crate::openrouter::set_routing(&crate::settings::Routing::default());
+        let client = reqwest::Client::new();
+        let system = crate::engine::system_prompt("ko");
+        for (model, effort) in [
+            ("claude/claude-haiku-5-5", Some("none")),
+            ("openrouter/deepseek/deepseek-v4.1-flash-1017", Some("none")),
+            ("openrouter/deepseek/deepseek-v4.1-flash-1214", Some("none")),
+            ("deepseek/deepseek-flash", Some("none")),
+        ] {
+            for text in [
+                "The meeting was moved to Friday.",
+                "Prices rose for a third month.",
+            ] {
+                let user = crate::engine::user_message(text, "ko");
+                let r = stream(
+                    &client,
+                    &ModelChoice::new(model, effort),
+                    &system,
+                    Content::Text(&user),
+                    &CancellationToken::new(),
+                    Limits {
+                        first_token: Duration::from_secs(40),
+                        stall: Duration::from_secs(30),
+                    },
+                    |_| {},
+                )
+                .await;
+                match r {
+                    Ok(r) => println!(
+                        "{model}: provider={:?} in={:?} out={:?} cache_read={:?} cache_write={:?} cost={:?} first={}ms",
+                        r.provider,
+                        r.usage.input,
+                        r.usage.output,
+                        r.usage.cache_read,
+                        r.usage.cache_write,
+                        r.usage.cost,
+                        r.first_token_ms
+                    ),
+                    Err(e) => println!("{model}: ERROR {e:?}"),
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     #[ignore]
     async fn live_image_models() {

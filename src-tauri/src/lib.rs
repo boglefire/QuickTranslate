@@ -498,6 +498,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     updater::wait_for_previous();
     let settings = settings::load();
+    openrouter::set_routing(&settings.routing);
     let run_at_login = settings.run_at_login;
     let interval = settings.trigger_interval_ms;
     tauri::Builder::default()

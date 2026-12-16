@@ -545,6 +545,65 @@
             <span class="muted">번역이 끝나면 클립보드에 복사</span>
           </div>
         </div>
+        <div class="row">
+          <span class="label">OpenRouter 업체</span>
+          <div class="control">
+            <div class="segmented" role="group" aria-label="OpenRouter 업체 고르는 기준">
+              {#each [["", "자동"], ["price", "가격"], ["throughput", "처리량"], ["latency", "첫 응답"]] as [value, text] (value)}
+                <button
+                  aria-pressed={settings.routing.sort === value}
+                  onclick={() => settings && (settings.routing.sort = value as typeof settings.routing.sort)}>{text}</button
+                >
+              {/each}
+            </div>
+            <span class="muted">{settings.routing.sort === "" ? "OpenRouter가 알아서" : "이 기준으로 고름"}</span>
+          </div>
+        </div>
+        <div class="row">
+          <span class="label">정밀도</span>
+          <div class="control">
+            <div class="segmented" role="group" aria-label="업체의 모델 정밀도">
+              {#each [["", "모두"], ["no4bit", "4비트 제외"], ["full", "16비트 이상"]] as [value, text] (value)}
+                <button
+                  aria-pressed={settings.routing.precision === value}
+                  onclick={() =>
+                    settings && (settings.routing.precision = value as typeof settings.routing.precision)}>{text}</button
+                >
+              {/each}
+            </div>
+            <span class="muted">줄여 돌리는 업체 제외</span>
+          </div>
+        </div>
+        <div class="row">
+          <span class="label">데이터</span>
+          <div class="control">
+            <div class="segmented" role="group" aria-label="데이터를 저장하는 업체">
+              <button
+                aria-pressed={!settings.routing.no_data_collection}
+                onclick={() => settings && (settings.routing.no_data_collection = false)}>모두</button
+              >
+              <button
+                aria-pressed={settings.routing.no_data_collection}
+                onclick={() => settings && (settings.routing.no_data_collection = true)}>저장 안 함</button
+              >
+            </div>
+            <span class="muted">글을 저장하는 업체 제외</span>
+          </div>
+        </div>
+        <div class="row">
+          <span class="label">업체 고정</span>
+          <div class="control">
+            <div class="segmented" role="group" aria-label="같은 업체 계속 쓰기">
+              <button aria-pressed={settings.routing.sticky} onclick={() => settings && (settings.routing.sticky = true)}
+                >켬</button
+              >
+              <button aria-pressed={!settings.routing.sticky} onclick={() => settings && (settings.routing.sticky = false)}
+                >끔</button
+              >
+            </div>
+            <span class="muted">같은 업체로 캐시 유지</span>
+          </div>
+        </div>
       </details>
 
       <section>

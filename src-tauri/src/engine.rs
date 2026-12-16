@@ -257,10 +257,41 @@ impl Source {
 /// USD for one answer from the catalog's per-token prices; None when the
 /// provider gave no token counts or bills a plan (Codex).
 pub fn cost_of(model: &str, usage: crate::sse::Usage) -> Option<f64> {
+    // OpenRouter reports what it billed, cache discounts included.
+    if let Some(cost) = usage.cost {
+        return Some(cost);
+    }
     let info = crate::models::lookup(model)?;
     let (price_in, price_out) = (info.price_in?, info.price_out?);
     let (tokens_in, tokens_out) = (usage.input?, usage.output?);
-    Some((tokens_in as f64 * price_in + tokens_out as f64 * price_out) / 1_000_000.0)
+    let read = usage.cache_read.unwrap_or(0);
+    let write = usage.cache_write.unwrap_or(0);
+    let fresh = tokens_in.saturating_sub(read + write);
+    // Cache reads cost a tenth of input; writes (Claude) a quarter more.
+    let input = fresh as f64 + read as f64 * 0.1 + write as f64 * 1.25;
+    Some((input * price_in + tokens_out as f64 * price_out) / 1_000_000.0)
+}
+
+/// Provider and token counts for the log (no text).
+fn usage_note(done: &provider::StreamResult) -> String {
+    let u = &done.usage;
+    let mut note = String::new();
+    if let Some(p) = &done.provider {
+        note.push_str(&format!(" provider={p}"));
+    }
+    if let (Some(i), Some(o)) = (u.input, u.output) {
+        note.push_str(&format!(" tokens={i}/{o}"));
+    }
+    if let Some(r) = u.cache_read {
+        note.push_str(&format!(" cache_read={r}"));
+    }
+    if let Some(w) = u.cache_write {
+        note.push_str(&format!(" cache_write={w}"));
+    }
+    if let Some(c) = u.cost {
+        note.push_str(&format!(" cost={c:.6}"));
+    }
+    note
 }
 
 /// Show a popup and translate `text` in it.
@@ -508,7 +539,10 @@ async fn run_job(
         match result {
             Ok(done) => {
                 let total = attempt_started.elapsed().as_millis() as u64;
-                let shown_model = done.served_model.unwrap_or_else(|| choice.model.clone());
+                let shown_model = done
+                    .served_model
+                    .clone()
+                    .unwrap_or_else(|| choice.model.clone());
                 let cost = cost_of(&sent.model, done.usage);
                 popups.update(app, label, job, |v| {
                     v.status = "done".into();
@@ -533,11 +567,12 @@ async fn run_job(
                     output.trim().to_string(),
                 );
                 logger::log(&format!(
-                    "job={job} completed model={} first_ms={} total_ms={total} job_ms={} out_chars={}",
+                    "job={job} completed model={} first_ms={} total_ms={total} job_ms={} out_chars={}{}",
                     choice.model,
                     done.first_token_ms,
                     started.elapsed().as_millis(),
-                    output.chars().count()
+                    output.chars().count(),
+                    usage_note(&done)
                 ));
                 return;
             }
@@ -677,8 +712,9 @@ pub fn compare(app: &AppHandle, label: &str, choice: ModelChoice) -> Result<(), 
                     c.cost = cost;
                 });
                 logger::log(&format!(
-                    "job={job} compare={id} completed first_ms={} total_ms={total}",
-                    done.first_token_ms
+                    "job={job} compare={id} completed first_ms={} total_ms={total}{}",
+                    done.first_token_ms,
+                    usage_note(&done)
                 ));
             }
             Err(ProviderError::Cancelled) => {}

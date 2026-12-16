@@ -460,6 +460,7 @@ pub async fn stream(
                     Some(first_token_ms) => Ok(StreamResult {
                         first_token_ms,
                         served_model,
+                        provider: None,
                         // Billed to the ChatGPT plan, not per token.
                         usage: crate::sse::Usage::default(),
                     }),

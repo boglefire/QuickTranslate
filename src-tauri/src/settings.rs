@@ -30,6 +30,31 @@ impl ModelChoice {
     }
 }
 
+/// How OpenRouter picks among the providers that serve a model.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Routing {
+    /// "" = OpenRouter's default routing; "price", "throughput" or "latency".
+    pub sort: String,
+    /// "" = any; "no4bit" = skip 4/6-bit quantized endpoints; "full" = 16-bit or better.
+    pub precision: String,
+    /// Only providers that do not store prompts or train on them.
+    pub no_data_collection: bool,
+    /// Keep requests on one provider (OpenRouter session_id) so its prompt cache stays warm.
+    pub sticky: bool,
+}
+
+impl Default for Routing {
+    fn default() -> Self {
+        Self {
+            sort: String::new(),
+            precision: String::new(),
+            no_data_collection: false,
+            sticky: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -66,6 +91,8 @@ pub struct Settings {
     pub popup_width: f64,
     /// Tallest a translation window grows on its own (logical px).
     pub popup_max_height: f64,
+    /// OpenRouter provider routing.
+    pub routing: Routing,
 }
 
 impl Default for Settings {
@@ -91,6 +118,7 @@ impl Default for Settings {
             run_at_login: true,
             popup_width: 620.0,
             popup_max_height: 520.0,
+            routing: Routing::default(),
         }
     }
 }

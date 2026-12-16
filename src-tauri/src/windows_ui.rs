@@ -290,8 +290,18 @@ pub fn apply_settings(app: &AppHandle, mut settings: Settings) -> Result<(), Str
         settings.repeat_hotkey = current.repeat_hotkey.clone();
         hotkey_error = Some(err);
     }
+    if !matches!(
+        settings.routing.sort.as_str(),
+        "" | "price" | "throughput" | "latency"
+    ) {
+        settings.routing.sort.clear();
+    }
+    if !matches!(settings.routing.precision.as_str(), "" | "no4bit" | "full") {
+        settings.routing.precision.clear();
+    }
     settings::save(&settings).map_err(|e| format!("설정을 저장하지 못했습니다: {e}"))?;
     hotkey::set_interval(settings.trigger_interval_ms);
+    crate::openrouter::set_routing(&settings.routing);
     if settings.popup_max_height != current.popup_max_height {
         popups.set_max_height(&app, settings.popup_max_height);
     }
