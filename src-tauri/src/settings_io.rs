@@ -203,6 +203,8 @@ fn label_of(key: &str) -> &str {
         "pin_new_popups" => "새 창 고정",
         "font_size" => "글자 크기",
         "line_height" => "줄 간격",
+        "popup_width" => "번역 창 너비",
+        "popup_max_height" => "번역 창 최대 높이",
         "region_hotkey" => "영역 번역 단축키",
         "repeat_hotkey" => "같은 영역 다시 단축키",
         "auto_copy" => "자동 복사",

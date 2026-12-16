@@ -18,9 +18,14 @@ use crate::capture::Region;
 pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
     --disable-gpu --renderer-process-limit=1";
 pub const VIEW_EVENT: &str = "qt://view";
-const INITIAL_WIDTH: f64 = 460.0;
 const INITIAL_HEIGHT: f64 = 84.0;
-const MAX_AUTO_HEIGHT: f64 = 520.0;
+
+/// Default window size from the settings: (width, tallest auto height).
+#[derive(Clone, Copy)]
+struct Size {
+    width: f64,
+    max_height: f64,
+}
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PopupView {
@@ -40,6 +45,8 @@ pub struct PopupView {
     pub notice: Option<String>,
     pub pinned: bool,
     pub font_size: f64,
+    /// Tallest the page grows the window on its own.
+    pub max_height: f64,
     pub line_height: f64,
     /// Estimated USD for the translation shown (None: unknown or plan-billed).
     pub cost: Option<f64>,
@@ -86,7 +93,7 @@ impl Popups {
         let label = format!("popup-{id}");
         WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
             .title("QuickTranslate")
-            .inner_size(INITIAL_WIDTH, INITIAL_HEIGHT)
+            .inner_size(620.0, INITIAL_HEIGHT)
             .min_inner_size(240.0, 72.0)
             .decorations(false)
             .shadow(false)
@@ -180,6 +187,7 @@ impl Popups {
             slot.view = PopupView {
                 job,
                 pinned: slot.pinned,
+                max_height: settings.popup_max_height,
                 ..base_view
             };
             was_visible
@@ -187,9 +195,13 @@ impl Popups {
         // Reset size and position before the page hears about the new job, so it
         // measures the reset window rather than the previous translation's size.
         if !was_visible && let Some(window) = app.get_webview_window(&label) {
+            let size = Size {
+                width: settings.popup_width,
+                max_height: settings.popup_max_height,
+            };
             match anchor {
-                Some(region) => place_near_region(&window, region),
-                None => place_near_cursor(&window),
+                Some(region) => place_near_region(&window, region, size),
+                None => place_near_cursor(&window, size),
             }
         }
         self.emit(app, &label);
@@ -362,6 +374,17 @@ impl Popups {
         self.emit(app, label);
     }
 
+    pub fn set_max_height(&self, app: &AppHandle, max_height: f64) {
+        let labels: Vec<String> = {
+            let mut slots = self.slots.lock().unwrap();
+            slots
+                .iter_mut()
+                .for_each(|s| s.view.max_height = max_height);
+            slots.iter().map(|s| s.label.clone()).collect()
+        };
+        labels.iter().for_each(|label| self.emit(app, label));
+    }
+
     pub fn set_font(&self, app: &AppHandle, font_size: f64) {
         let labels: Vec<String> = {
             let mut slots = self.slots.lock().unwrap();
@@ -374,18 +397,19 @@ impl Popups {
 
 /// Put a region translation beside the region: below it, else to its right,
 /// else to its left, so the popup does not cover the text it translates.
-fn place_near_region(window: &tauri::WebviewWindow, region: Region) {
-    let _ = window.set_size(tauri::LogicalSize::new(INITIAL_WIDTH, INITIAL_HEIGHT));
+fn place_near_region(window: &tauri::WebviewWindow, region: Region, size: Size) {
+    let _ = window.set_size(tauri::LogicalSize::new(size.width, INITIAL_HEIGHT));
     let center_x = region.x + region.width / 2;
     let center_y = region.y + region.height / 2;
     let Ok(Some(monitor)) = window.monitor_from_point(center_x as f64, center_y as f64) else {
-        place_near_cursor(window);
+        place_near_cursor(window, size);
         return;
     };
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
-    let width = (INITIAL_WIDTH * scale) as i32;
-    let height = (MAX_AUTO_HEIGHT * scale) as i32;
+    // Keep the window inside the work area even when set wider than it.
+    let width = ((size.width * scale) as i32).min(area.size.width as i32);
+    let height = ((size.max_height * scale) as i32).min(area.size.height as i32);
     let gap = (10.0 * scale) as i32;
     let (left, top) = (area.position.x, area.position.y);
     let (right, bottom) = (left + area.size.width as i32, top + area.size.height as i32);
@@ -404,8 +428,8 @@ fn place_near_region(window: &tauri::WebviewWindow, region: Region) {
     let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
-fn place_near_cursor(window: &tauri::WebviewWindow) {
-    let _ = window.set_size(tauri::LogicalSize::new(INITIAL_WIDTH, INITIAL_HEIGHT));
+fn place_near_cursor(window: &tauri::WebviewWindow, size: Size) {
+    let _ = window.set_size(tauri::LogicalSize::new(size.width, INITIAL_HEIGHT));
     let Ok(cursor) = window.cursor_position() else {
         return;
     };
@@ -414,8 +438,9 @@ fn place_near_cursor(window: &tauri::WebviewWindow) {
     };
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
-    let width = (INITIAL_WIDTH * scale) as i32;
-    let height = (MAX_AUTO_HEIGHT * scale) as i32;
+    // Keep the window inside the work area even when set wider than it.
+    let width = ((size.width * scale) as i32).min(area.size.width as i32);
+    let height = ((size.max_height * scale) as i32).min(area.size.height as i32);
     let gap = (14.0 * scale) as i32;
     let (left, top) = (area.position.x, area.position.y);
     let (right, bottom) = (left + area.size.width as i32, top + area.size.height as i32);

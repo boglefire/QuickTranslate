@@ -19,6 +19,7 @@
     notice: string | null;
     pinned: boolean;
     font_size: number;
+    max_height: number;
     line_height: number;
     cost: number | null;
     columns: Column[];
@@ -39,7 +40,6 @@
   type Choice = { model: string; effort: string | null; temperature: null; top_p: null };
   type Info = { id: string; name: string; efforts: string[]; image_input: boolean };
 
-  const MAX_AUTO_HEIGHT = 520;
   const win = getCurrentWebviewWindow();
 
   let view = $state<View | null>(null);
@@ -189,7 +189,7 @@
   /** Make room for one more column, keeping the window on screen. */
   async function widen(columns: number) {
     const pane = 380;
-    const room = Math.max(460, screen.availWidth - 24);
+    const room = Math.max(window.innerWidth, screen.availWidth - 24);
     const width = Math.min(room, pane * (columns + 1));
     if (width <= window.innerWidth) return;
     lastProgrammaticResize = Date.now();
@@ -251,7 +251,7 @@
     // Compare with the real window height, not a remembered one: the app may
     // have reset the window since the last measurement.
     const current = window.innerHeight;
-    const height = Math.min(MAX_AUTO_HEIGHT, wanted);
+    const height = Math.min(view?.max_height || 520, screen.availHeight - 16, wanted);
     const shrink = view?.status === "done" && !userSized && height < current - 1;
     if (height > current + 1 || shrink) {
       setHeight = height;

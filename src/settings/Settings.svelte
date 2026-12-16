@@ -503,6 +503,23 @@
           </div>
         </div>
         <div class="row">
+          <span class="label">번역 창 크기</span>
+          <div class="control params">
+            <label
+              ><span class="muted">너비</span>
+              <input type="number" min="320" max="1600" step="20" bind:value={settings.popup_width} /><span
+                class="muted">px</span
+              ></label
+            >
+            <label
+              ><span class="muted">최대 높이</span>
+              <input type="number" min="160" max="1400" step="20" bind:value={settings.popup_max_height} /><span
+                class="muted">px</span
+              ></label
+            >
+          </div>
+        </div>
+        <div class="row">
           <span class="label">동시 번역</span>
           <div class="control params">
             <label><input type="number" min="1" max="8" bind:value={settings.max_concurrent} /><span class="muted">개</span></label>

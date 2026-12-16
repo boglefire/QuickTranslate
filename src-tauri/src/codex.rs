@@ -344,8 +344,8 @@ pub async fn stream(
     let mut input = vec![];
     match content {
         Content::Text(text) => input.push(json!({"type": "text", "text": text})),
-        Content::Image(base64_png) => {
-            input.push(json!({"type": "text", "text": "Translate the text in this image."}));
+        Content::Image(base64_png, text) => {
+            input.push(json!({"type": "text", "text": text}));
             input.push(json!({
                 "type": "image",
                 "url": format!("data:image/png;base64,{base64_png}"),

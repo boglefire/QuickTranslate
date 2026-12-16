@@ -24,6 +24,8 @@ export type Settings = {
   theme: "system" | "light" | "dark";
   favorites: ModelChoice[];
   run_at_login: boolean;
+  popup_width: number;
+  popup_max_height: number;
 };
 
 export type SettingsState = {

@@ -273,6 +273,8 @@ pub fn apply_settings(app: &AppHandle, mut settings: Settings) -> Result<(), Str
     settings.line_height = settings.line_height.clamp(1.0, 2.4);
     settings.trigger_interval_ms = settings.trigger_interval_ms.clamp(200, 2000);
     settings.first_token_timeout_s = settings.first_token_timeout_s.clamp(1, 120);
+    settings.popup_width = settings.popup_width.round().clamp(320.0, 1600.0);
+    settings.popup_max_height = settings.popup_max_height.round().clamp(160.0, 1400.0);
     settings.stall_timeout_s = settings.stall_timeout_s.clamp(1, 300);
     settings.max_concurrent = settings.max_concurrent.clamp(1, 8);
     if !matches!(settings.theme.as_str(), "system" | "light" | "dark") {
@@ -290,6 +292,9 @@ pub fn apply_settings(app: &AppHandle, mut settings: Settings) -> Result<(), Str
     }
     settings::save(&settings).map_err(|e| format!("설정을 저장하지 못했습니다: {e}"))?;
     hotkey::set_interval(settings.trigger_interval_ms);
+    if settings.popup_max_height != current.popup_max_height {
+        popups.set_max_height(&app, settings.popup_max_height);
+    }
     if settings.font_size != current.font_size || settings.line_height != current.line_height {
         popups.set_font(&app, settings.font_size);
     }

@@ -12,8 +12,8 @@ pub const DEEPSEEK_URL: &str = "https://api.deepseek.com/chat/completions";
 pub fn user_content(content: Content) -> Value {
     match content {
         Content::Text(text) => json!(text),
-        Content::Image(base64_png) => json!([
-            {"type": "text", "text": "Translate the text in this image."},
+        Content::Image(base64_png, text) => json!([
+            {"type": "text", "text": text},
             {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{base64_png}")}},
         ]),
     }
@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn image_body_sends_png_data_url() {
         let choice = ModelChoice::new("openrouter/x/y", None);
-        let body = openrouter_body("x/y", &choice, "sys", Content::Image("AAAA"));
+        let body = openrouter_body("x/y", &choice, "sys", Content::Image("AAAA", "t"));
         let parts = &body["messages"][1]["content"];
         assert_eq!(parts[0]["type"], "text");
         assert_eq!(parts[1]["image_url"]["url"], "data:image/png;base64,AAAA");

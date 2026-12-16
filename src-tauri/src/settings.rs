@@ -62,6 +62,10 @@ pub struct Settings {
     pub favorites: Vec<ModelChoice>,
     /// Start with Windows (a shortcut in the Startup folder).
     pub run_at_login: bool,
+    /// Width a new translation window opens at (logical px).
+    pub popup_width: f64,
+    /// Tallest a translation window grows on its own (logical px).
+    pub popup_max_height: f64,
 }
 
 impl Default for Settings {
@@ -85,6 +89,8 @@ impl Default for Settings {
             theme: "system".into(),
             favorites: Vec::new(),
             run_at_login: true,
+            popup_width: 620.0,
+            popup_max_height: 520.0,
         }
     }
 }

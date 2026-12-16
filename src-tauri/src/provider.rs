@@ -77,7 +77,8 @@ impl Provider {
 #[derive(Clone, Copy)]
 pub enum Content<'a> {
     Text(&'a str),
-    Image(&'a str),
+    /// Base64 PNG and the request sent with it.
+    Image(&'a str, &'a str),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -314,7 +315,7 @@ mod live {
             &client,
             &choice,
             "Describe the image in one word.",
-            Content::Image(PNG),
+            Content::Image(PNG, "Describe the image in one word."),
             &CancellationToken::new(),
             limits,
             |d| out.push_str(d),
@@ -379,6 +380,46 @@ mod live {
         }
     }
 
+    /// Translate one image with several models: QT_TEST_PNG, QT_TEST_MODELS
+    /// ("model|effort;..."), outputs to QT_TEST_OUT/<n>.txt.
+    #[tokio::test]
+    #[ignore]
+    async fn live_image_models() {
+        let png = std::fs::read(std::env::var("QT_TEST_PNG").unwrap()).unwrap();
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png);
+        let out_dir = std::path::PathBuf::from(std::env::var("QT_TEST_OUT").unwrap());
+        let client = reqwest::Client::new();
+        let user = crate::engine::image_user_message("en");
+        let system = crate::engine::image_system_prompt("en");
+        let models = std::env::var("QT_TEST_MODELS").unwrap();
+        for (n, spec) in models.split(';').enumerate() {
+            let (model, effort) = spec.split_once('|').unwrap_or((spec, ""));
+            let choice = ModelChoice::new(model, Some(effort).filter(|e| !e.is_empty()));
+            let limits = Limits {
+                first_token: Duration::from_secs(60),
+                stall: Duration::from_secs(60),
+            };
+            let mut out = String::new();
+            let started = std::time::Instant::now();
+            let result = stream(
+                &client,
+                &choice,
+                &system,
+                Content::Image(&b64, &user),
+                &CancellationToken::new(),
+                limits,
+                |d| out.push_str(d),
+            )
+            .await;
+            println!(
+                "{n} {spec}: {:?} {}ms",
+                result.as_ref().map(|_| "ok").map_err(|e| format!("{e:?}")),
+                started.elapsed().as_millis()
+            );
+            std::fs::write(out_dir.join(format!("{n}.txt")), &out).unwrap();
+        }
+    }
+
     #[tokio::test]
     #[ignore]
     async fn live_claude_image() {
@@ -397,7 +438,7 @@ mod live {
             &client,
             &choice,
             &crate::engine::image_system_prompt("en"),
-            Content::Image(&b64),
+            Content::Image(&b64, &crate::engine::image_user_message("en")),
             &CancellationToken::new(),
             limits,
             |d| out.push_str(d),
@@ -455,7 +496,7 @@ mod live {
             "次の文章を三行で要約してください。",
         ];
         let models = [
-            ("openrouter/meta/muse-ember-1.1:free", Some("low")),
+            ("openrouter/meta/muse-ember-1.1", Some("low")),
             ("deepseek/deepseek-flash", Some("none")),
             ("openrouter/qwen/qwen4-35b-a3b", Some("none")),
             ("openrouter/tencent/hy4-flash", Some("none")),

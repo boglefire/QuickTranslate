@@ -26,9 +26,9 @@ fn body_for(
 ) -> Value {
     let user = match content {
         Content::Text(text) => json!(text),
-        Content::Image(base64_png) => json!([
+        Content::Image(base64_png, text) => json!([
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64_png}},
-            {"type": "text", "text": "Translate the text in this image."},
+            {"type": "text", "text": text},
         ]),
     };
     // Sampling parameters (temperature, top_p) are rejected on this API
@@ -154,7 +154,7 @@ mod tests {
             "claude-opus-5-5",
             &choice,
             "sys",
-            Content::Image("AAAA"),
+            Content::Image("AAAA", "t"),
             Some(&opus),
         );
         assert_eq!(b["output_config"]["effort"], "high");
