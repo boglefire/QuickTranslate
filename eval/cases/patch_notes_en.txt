@@ -1,0 +1,6 @@
+Patch 1.6.2
+- Greenhouse crops now grow 10% faster in winter.
+- Fixed a bug where the fishing minigame could soft-lock if you opened the inventory mid-cast.
+- Rebalanced the Copper Sprinkler: range reduced from 3x3 to a plus shape, cost lowered to 40 copper bars.
+- Villagers no longer walk through fences during festivals.
+- Known issue: some players may see duplicated quest rewards after loading an old save. A hotfix is on the way.

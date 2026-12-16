@@ -1,0 +1,3 @@
+Funding flipped deeply negative overnight as shorts piled in, with open interest on BTC perps hitting a record $38B. That set the stage for a classic short squeeze: once price reclaimed $97k, over $600M in shorts got liquidated in under an hour, and the cascade pushed it to $101k.
+
+Basis on the quarterly futures widened to 12% annualized, so a lot of desks are running cash-and-carry again. If you're trading this, keep leverage low and watch the liquidation heatmap: there's a big cluster of long liqs sitting around $94k.

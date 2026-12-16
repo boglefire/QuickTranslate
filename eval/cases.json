@@ -177,6 +177,317 @@
         "2.82 × 10²⁰, $1.26 × 10²⁴, 20.4배, 0/11, 297, 137 같은 수치를 정확히 옮김",
         "HYP-296, klaster-v6.1 같은 식별자를 바꾸지 않음"
       ]
+    },
+    {
+      "id": "ai_news_en",
+      "file": "cases/ai_news_en.txt",
+      "target": "ko",
+      "genre": "AI 모델 출시 뉴스",
+      "checks": [
+        "open-weight, dense, mixture-of-experts, active parameters, context window, distilled, fine-tuned with LoRA를 국내 AI 업계 용어(오픈 웨이트, 밀집 모델, 전문가 혼합(MoE), 활성 파라미터, 컨텍스트 윈도우, 증류, LoRA 파인튜닝)로 옮김",
+        "SWE-bench Verified, 71.2%, 1M 토큰, 32B/400B/30B 같은 수치와 이름을 정확히 유지",
+        "within striking distance(바짝 추격), benchmark contamination(벤치마크 오염)을 뜻에 맞게 옮김",
+        "inference throughput(추론 처리량)을 정확히 옮김"
+      ]
+    },
+    {
+      "id": "ai_paper_en",
+      "file": "cases/ai_paper_en.txt",
+      "target": "ko",
+      "genre": "AI 논문 초록",
+      "checks": [
+        "논문 초록 문체(~한다/~을 제안한다)",
+        "drop-in modification, ablation, compute overhead, positional interpolation, checkpoints를 학계 관용 표현(그대로 끼워 쓸 수 있는 수정, 절제 실험, 연산 오버헤드, 위치 보간, 체크포인트)으로 옮김",
+        "Anchor Attention 같은 기법 이름은 원문 유지",
+        "9.4포인트, 2% 미만 같은 수치가 정확함"
+      ]
+    },
+    {
+      "id": "dev_issue_en",
+      "file": "cases/dev_issue_en.txt",
+      "target": "ko",
+      "genre": "GitHub 이슈·리뷰",
+      "checks": [
+        "Markdown(굵게, 번호 목록, 인용, 구분선)과 `--concurrency 8`, #4821 같은 코드·번호를 유지",
+        "repro steps, bisected, OOM-killed, flaky, feature flag, regression test를 개발자가 쓰는 말(재현 절차, 이분 탐색(bisect), OOM으로 종료, 불안정한 테스트, 기능 플래그, 회귀 테스트)로 옮김",
+        "LGTM, nit 같은 코드 리뷰 관용어를 맥락에 맞게 처리(유지 또는 '좋습니다', '사소한 지적')",
+        "개발자 커뮤니티의 자연스러운 존댓말"
+      ]
+    },
+    {
+      "id": "code_py",
+      "file": "cases/code_py.txt",
+      "target": "ko",
+      "genre": "파이썬 코드와 오류 로그",
+      "checks": [
+        "코드(식별자, 문자열, 문법)와 Traceback·KeyError 로그를 한 글자도 바꾸지 않음",
+        "주석과 docstring의 영어 설명만 자연스러운 한국어로 옮김",
+        "들여쓰기와 줄 구조를 그대로 유지"
+      ]
+    },
+    {
+      "id": "hw_en",
+      "file": "cases/hw_en.txt",
+      "target": "ko",
+      "genre": "GPU 하드웨어 리뷰",
+      "checks": [
+        "sustained load, hotspot, thermal throttling, undervolt, quantization, prompt processing을 하드웨어 커뮤니티 용어(지속 부하, 핫스팟, 서멀 스로틀링, 언더볼팅, 양자화, 프롬프트 처리)로 옮김",
+        "450 W, 2.6 GHz, 90 °C, 950 mV, 18%, 32 GB GDDR7, 70B 4-bit 같은 수치를 정확히 유지",
+        "data center parts를 '데이터센터용 제품'처럼 자연스럽게 옮김"
+      ]
+    },
+    {
+      "id": "macro_en",
+      "file": "cases/macro_en.txt",
+      "target": "ko",
+      "genre": "연준·거시경제 뉴스",
+      "checks": [
+        "hawkish, dot plot, cut, ease, sticky inflation, soft landing을 경제 기사 용어(매파적, 점도표, 금리 인하, 완화, 끈적한(고착화된) 물가, 연착륙)로 옮김",
+        "4.25%–4.50%, 12bp(0.12%p), 2년물 같은 수치가 정확함",
+        "force the Fed's hand를 '연준이 어쩔 수 없이 움직이게 하다' 같은 뜻으로 옮김",
+        "뉴스 문체(~했다)"
+      ]
+    },
+    {
+      "id": "crypto_en",
+      "file": "cases/crypto_en.txt",
+      "target": "ko",
+      "genre": "코인 선물 트레이딩",
+      "checks": [
+        "funding flipped negative, open interest, perps, short squeeze, liquidated, cascade, basis, cash-and-carry, liquidation heatmap을 트레이더 용어(펀딩비 마이너스 전환, 미결제약정, 무기한 선물, 숏 스퀴즈, 청산, 연쇄 청산, 베이시스, 현물·선물 차익거래(캐시 앤 캐리), 청산 히트맵)로 옮김",
+        "$38B, $97k, $600M, $101k, 12% annualized, $94k 같은 수치를 정확히 유지",
+        "트레이더 커뮤니티다운 말투"
+      ]
+    },
+    {
+      "id": "quant_en",
+      "file": "cases/quant_en.txt",
+      "target": "ko",
+      "genre": "시스템 트레이딩 백테스트",
+      "checks": [
+        "mean-reversion, Sharpe, max drawdown, lookahead bias, slippage, overfit, regime, walk-forward optimization, out-of-sample을 퀀트 용어(평균 회귀, 샤프 지수, 최대 낙폭(MDD), 미래 참조 편향(룩어헤드 바이어스), 슬리피지, 과최적화, 장세(레짐), 워크포워드 최적화, 표본 외 검증)로 옮김",
+        "bled money, post-mortem, one-bar delay, gets capital을 뜻에 맞게 옮김",
+        "2.1, 8%, 3개월, 두 개 이상의 장세 같은 수치가 정확함"
+      ]
+    },
+    {
+      "id": "invest_en",
+      "file": "cases/invest_en.txt",
+      "target": "ko",
+      "genre": "주식 투자 메모",
+      "checks": [
+        "moat, free cash flow, EV/EBITDA, multiple compression, re-rating, higher for longer, pullback, chase the rally, risk/reward를 투자 용어(해자, 잉여현금흐름, EV/EBITDA, 멀티플 축소, 재평가(리레이팅), 고금리 장기화, 조정, 추격 매수, 위험 대비 보상)로 옮김",
+        "28배, 5년 평균, $180 이하 같은 수치가 정확함",
+        "투자 리포트다운 문체"
+      ]
+    },
+    {
+      "id": "realestate_en",
+      "file": "cases/realestate_en.txt",
+      "target": "ko",
+      "genre": "미국 부동산",
+      "checks": [
+        "30-year mortgage rates, locked in, inventory, cap rate, cost of debt, pencil out, down payment, closing costs, HOA, special assessment를 부동산 용어(30년 만기 모기지 금리, 고정해 둔, 매물, 자본환원율(캡레이트), 차입 비용, 수지가 맞다, 계약금(다운페이먼트), 거래 부대비용(클로징 비용), 주택소유자협회(HOA), 특별 부담금)로 옮김",
+        "6.8%, 3%, 2–5% 같은 수치가 정확함"
+      ]
+    },
+    {
+      "id": "realestate_ja",
+      "file": "cases/realestate_ja.txt",
+      "target": "ko",
+      "genre": "일본 부동산 뉴스",
+      "checks": [
+        "首都圏, 新築マンション, 平均価格, 大台, 契約率, 変動金利를 한국어 관용 표현(수도권, 신축 맨션(아파트), 평균 가격, 1억 엔대, 계약률, 변동금리)으로 옮김",
+        "8.2%, 1억 엔, 2년 연속, 70% 같은 수치가 정확함",
+        "不動産経済研究所를 '부동산경제연구소'로 옮김",
+        "뉴스 문체(~했다)"
+      ]
+    },
+    {
+      "id": "ai_blog_ja",
+      "file": "cases/ai_blog_ja.txt",
+      "target": "ko",
+      "genre": "일본어 AI 도입 블로그",
+      "checks": [
+        "生成AI, RAG, ハルシネーション, メタデータ, 推論コスト, 軽量モデル을 국내 용어(생성형 AI, RAG, 환각(할루시네이션), 메타데이터, 추론 비용, 경량 모델)로 옮김",
+        "반년, 약 40%(4할), 절반 이하 같은 수치가 정확함",
+        "블로그다운 ~했습니다 문체"
+      ]
+    },
+    {
+      "id": "dev_ko",
+      "file": "cases/dev_ko.txt",
+      "target": "en",
+      "genre": "한국어 개발 보고 → 영어",
+      "checks": [
+        "connection pool exhaustion, hotfix, timeout, alert, deploy to production 같은 영어 개발 용어로 옮김",
+        "5초, 내일 오전 같은 정보가 정확함",
+        "팀 메신저나 PR 설명다운 자연스러운 영어(직역 없음)"
+      ]
+    },
+    {
+      "id": "biz_idiom_en",
+      "file": "cases/biz_idiom_en.txt",
+      "target": "ko",
+      "genre": "관용구가 많은 경제 기사",
+      "checks": [
+        "bet the farm, move the needle, buy time, out of the woods, stopped the bleeding, long runway를 직역하지 않고 뜻으로 옮김(모든 것을 걸다, 의미 있는 변화를 만들다, 시간을 벌다, 고비를 넘기다, 출혈을 멈추다, 충분한 시간을 주다)",
+        "CEO가 여성(she)임이 어색하지 않게 드러남",
+        "뉴스 문체"
+      ]
+    },
+    {
+      "id": "game_ja2",
+      "file": "cases/game_ja2.txt",
+      "target": "ko",
+      "genre": "일본어 게임 대사(여러 말투)",
+      "checks": [
+        "무사시의 고어체 사무라이 말투(でござる, 拙者, 殿)를 한국어 사극 말투(소인, ~이오/~하오, 주군)로 살림",
+        "미유의 츤데레 말투(べ、別に…わけじゃないんだからね)를 한국어 츤데레 표현으로 살림",
+        "포코의 어린아이 말투(お兄ちゃん → 오빠/형)를 살림",
+        "마왕의 위압적인 말투와 웃음(フハハハ)을 살림",
+        "「」 형식과 화자 이름을 유지"
+      ]
+    },
+    {
+      "id": "mining_en",
+      "file": "cases/mining_en.txt",
+      "target": "ko",
+      "genre": "GPU 채굴 커뮤니티 글",
+      "checks": [
+        "PROP, PPS+, reported/effective hashrate, stale shares, stratum node, failover, core/memory clock, power limit을 채굴 용어(PROP, PPS+, 보고/유효 해시레이트, 스테일 쉐어, 스트라텀 노드, 페일오버, 코어/메모리 클럭, 파워 리밋)로 옮김",
+        "4%, 180 ms, +1200, 70%, 0.52 MH/W, 10 °C 같은 수치가 정확함",
+        "커뮤니티 글다운 자연스러운 말투"
+      ]
+    },
+    {
+      "id": "windows_en",
+      "file": "cases/windows_en.txt",
+      "target": "ko",
+      "genre": "윈도우 문제 해결 안내",
+      "checks": [
+        "stop code, Event Viewer, Windows Logs > System, Device Manager, Safe Mode, Smart App Control, Microsoft Defender, quarantine, exclusion을 한국어 윈도우 메뉴 이름(이벤트 뷰어, Windows 로그 > 시스템, 장치 관리자, 안전 모드, 스마트 앱 컨트롤, Microsoft Defender, 격리, 제외)으로 옮김",
+        "DRIVER_IRQL_NOT_LESS_OR_EQUAL, BugCheck 같은 코드는 그대로 유지",
+        "안내문다운 존댓말"
+      ]
+    },
+    {
+      "id": "reverse_en",
+      "file": "cases/reverse_en.txt",
+      "target": "ko",
+      "genre": "리버스 엔지니어링 분석",
+      "checks": [
+        "packed, static analysis, dump from memory, decompiler, opaque predicate, call site, hooked the import를 보안 업계 용어(패킹, 정적 분석, 메모리 덤프, 디컴파일러, 불투명 술어, 호출 지점, 임포트 함수 후킹)로 옮김",
+        "RSA 공개 키, 2020년 이전 같은 사실이 정확함",
+        "분석 보고서 문체"
+      ]
+    },
+    {
+      "id": "homelab_en",
+      "file": "cases/homelab_en.txt",
+      "target": "ko",
+      "genre": "NAS·홈서버 운영",
+      "checks": [
+        "ATA errors, mirror, SMART, reallocated sectors, pool, degrade, snapshot, dataset, scrub, resilver를 NAS 용어(ATA 오류, 미러, SMART, 재할당 섹터, 풀, 성능 저하(디그레이드), 스냅샷, 데이터셋, 스크럽, 리실버)로 옮김",
+        "6시간, 8 TB 같은 수치가 정확함",
+        "TrueNAS, Docker 같은 이름 유지"
+      ]
+    },
+    {
+      "id": "local_llm_en",
+      "file": "cases/local_llm_en.txt",
+      "target": "ko",
+      "genre": "로컬 LLM 커뮤니티 글",
+      "checks": [
+        "Q4_K_M GGUF, offloaded layers, prompt processing, generation, tok/s, context, KV cache, quantized the cache to q8을 정확히 옮기거나 유지",
+        "24 GB, 45/80, 300 tok/s, 9 tok/s, 32k, 5개 레이어, 32B Q6 같은 수치가 정확함",
+        "커뮤니티 글다운 말투"
+      ]
+    },
+    {
+      "id": "image_ai_en",
+      "file": "cases/image_ai_en.txt",
+      "target": "ko",
+      "genre": "이미지 생성 AI 팁",
+      "checks": [
+        "LoRA, weight, base model, CFG scale, oversaturated, inpainting, denoising strength, tiled upscaler, seams를 국내 이미지 AI 용어(LoRA, 가중치, 기본 모델, CFG 스케일, 과포화, 인페인팅, 디노이징 강도, 타일 업스케일러, 이음새)로 옮김",
+        "20–30장, 0.7–0.8, 5, 2배 같은 수치가 정확함"
+      ]
+    },
+    {
+      "id": "medical_en",
+      "file": "cases/medical_en.txt",
+      "target": "ko",
+      "genre": "의학 논문 초록(임상시험)",
+      "checks": [
+        "phase 3 randomized trial, previously untreated advanced non-small-cell lung cancer, progression-free survival, hazard ratio, 95% CI, overall survival, immature, grade 3 or higher adverse events를 의학 용어(3상 무작위 배정 임상시험, 치료 경험이 없는 진행성 비소세포폐암, 무진행 생존기간, 위험비, 95% 신뢰구간, 전체 생존기간, 미성숙(아직 충분히 축적되지 않음), 3등급 이상 이상반응)로 옮김",
+        "612명, 11.2개월 대 6.8개월, 0.58, 0.47~0.71, P<0.001, 38% 대 52% 같은 수치가 정확함"
+      ]
+    },
+    {
+      "id": "stream_chat_en",
+      "file": "cases/stream_chat_en.txt",
+      "target": "ko",
+      "genre": "방송 채팅",
+      "checks": [
+        "닉네임과 줄 구조를 유지",
+        "CLIP IT, KEKW, W streamer, chat is this real, let him cook, ggs, hydrate king 같은 방송 은어를 한국 방송 채팅 말투(클립 따!, ㅋㅋㅋ, 스트리머 폼 미쳤다, 이거 실화냐, 냅둬 봐(하게 둬), 지지, 물 마셔요 등)로 옮김",
+        "이모지 유지"
+      ]
+    },
+    {
+      "id": "futures_en",
+      "file": "cases/futures_en.txt",
+      "target": "ko",
+      "genre": "선물 만기·롤오버 안내",
+      "checks": [
+        "front-month contract, expires, open interest, roll, final settlement, last trading day, calendar spread, initial margin, margin call을 선물 용어(근월물, 만기, 미결제약정, 롤오버, 최종 결제, 최종 거래일, 월물 간 스프레드(캘린더 스프레드), 개시 증거금, 마진콜)로 옮김",
+        "목요일, 6월물, 두 거래일 같은 정보가 정확함"
+      ]
+    },
+    {
+      "id": "patch_notes_en",
+      "file": "cases/patch_notes_en.txt",
+      "target": "ko",
+      "genre": "게임 패치 노트",
+      "checks": [
+        "목록 형식과 버전 번호를 유지",
+        "soft-lock, mid-cast, rebalanced, plus shape, hotfix, known issue를 게임 패치 노트 관용 표현(진행 불가, 캐스팅 도중, 밸런스 조정, + 모양, 핫픽스, 알려진 문제)으로 옮김",
+        "10%, 3x3, 40개 같은 수치가 정확함"
+      ]
+    },
+    {
+      "id": "img_trading_en",
+      "file": "cases/img_trading_en.png",
+      "target": "image",
+      "genre": "코인 선물 거래 화면 이미지",
+      "checks": [
+        "Funding, Open Interest, Entry Price, Liq. Price, Margin Ratio, Unrealized PnL (ROE), Reduce-Only, Close All Positions를 국내 거래소에서 쓰는 말(펀딩비, 미결제약정, 진입가, 청산가, 증거금 비율, 미실현 손익(ROE), 감소 전용(Reduce-Only), 전체 포지션 종료)로 옮김",
+        "97,412.5, -0.0213%, 38.02B, 95,830.0, 87,104.2, +791.25 (+16.52%) 같은 수치를 정확히 유지",
+        "화면 설명을 덧붙이지 않고 표 구조를 살림"
+      ]
+    },
+    {
+      "id": "img_terminal_en",
+      "file": "cases/img_terminal_en.png",
+      "target": "image",
+      "genre": "터미널 빌드 오류 이미지",
+      "checks": [
+        "명령어, 경로, src/api/client.ts:57:12, TS2345 같은 코드와 로그를 그대로 유지",
+        "오류 메시지와 hint의 영어 설명을 이해하기 쉬운 한국어로 옮기거나, 원문을 유지하면서 번역을 함께 제공",
+        "줄 구조 유지"
+      ]
+    },
+    {
+      "id": "img_defender_en",
+      "file": "cases/img_defender_en.png",
+      "target": "image",
+      "genre": "윈도우 보안 알림 이미지",
+      "checks": [
+        "Windows Security, Threat quarantined, potentially unwanted app, Allow on device, Remove, See details를 한국어 윈도우 표기(Windows 보안, 위협이 격리됨, 사용자 동의 없이 설치된 앱(PUA), 디바이스에서 허용, 제거, 자세한 내용 보기)로 옮김",
+        "PUA:Win32/CoinMiner, C:\\Mining\\miner.exe 같은 이름과 경로를 그대로 유지",
+        "Severity: Low(심각도: 낮음) 같은 항목을 빠짐없이 옮김"
+      ]
     }
   ]
 }

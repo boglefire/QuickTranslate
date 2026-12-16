@@ -1,0 +1,5 @@
+The lab released two open-weight models on Thursday: a 32B dense model and a 400B sparse mixture-of-experts model with 30B active parameters. Both support a 1M-token context window and were trained with reinforcement learning from verifiable rewards to improve agentic coding.
+
+On SWE-bench Verified, the larger model scores 71.2%, within striking distance of the leading closed models, while costing roughly a tenth as much per million output tokens. The company says it distilled the smaller model from the larger one, and that both can be fine-tuned with LoRA on a single node.
+
+Skeptics point out that the benchmark may be contaminated, since parts of it have circulated online for over a year. Others note that inference throughput, not raw accuracy, is what matters for most production workloads.

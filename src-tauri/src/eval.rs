@@ -47,6 +47,82 @@ fn limits() -> Limits {
 
 // ---- prompts: "app" is the app's own; put candidates here and add a variant ----
 
+/// v4 candidate: rules for what v3 got wrong on the 43-case set (run r3).
+const V4_TEXT_EXTRA: &str = "10. Field jargon: use the words people in that field actually say in the target language, which are \
+often loanwords (Korean examples: 파워 리밋, 스테일 쉐어, 페일오버, 펀딩비, 미결제약정, 진입가, 청산가, 핫픽스, 리베이스), \
+not dictionary renderings. For software, games and exchanges, use the wording of the product's official localized \
+version. Keep distinct concepts distinct (closing a position is not a forced liquidation).\n\
+11. Internet, streaming and community slang: use the equivalent the target language's own communities use \
+(KEKW/LUL → ㅋㅋㅋ, \"W streamer\" → 폼 미쳤다, \"chat is this real\" → 이거 실화냐), never a literal rendering; \
+the same goes for set phrases and memes (革命尚未成功 → 아직 갈 길이 멀다).\n\
+12. Characters and role language: keep each speaker's voice through the whole text. For Japanese: archaic \
+samurai speech (拙者, ござる, 殿) becomes Korean historical-drama speech (소인/이 몸, ~하오/~이오, 주군); \
+tsundere, children, old people and villains keep their recognizable Korean counterparts; sentence-final \
+particles carry attitude (ぜ/ぞ assert or warn rather than ask, わ/の sound feminine) and interjections keep \
+their meaning (ううん = 아니). Transliterate each name once and use that spelling consistently \
+(エルナ → 에르나, ガルド → 가르드).\n\
+13. Hedges and degree: keep modality and strength exactly (would ≠ will, dampened ≠ destroyed, \
+\"unlikely to\" ≠ \"won't\"). Render titles and offices as the target language's press does and never change the \
+office (a U.S. junior senator is 초선 상원의원 or simply 상원의원).\n\
+14. Logs, terminals and error output: keep commands, paths, codes, identifiers and keywords such as \
+\"error\" exactly, but translate the human-language messages and hints in them.\n";
+
+/// v5 = v4 plus output hygiene (Haiku mixed scripts, leaked a self-correction
+/// and added a code fence under v4 in run r4).
+const V5_HYGIENE: &str = "15. Clean output: write sentences only in the target language's script; never leave a \
+character or word of the source script inside a translated sentence (物価 becomes 물가, not 물価) except names, \
+terms and code the rules above keep. Add no code fences, quotes or headings the source does not have. Never \
+show corrections or second thoughts (\"Wait\", \"Let me correct\"): output one clean final version.\n";
+
+const V4_IMAGE_EXTRA: &str = "Screens and dashboards: translate every label, heading, button and notice, \
+keep each label on the same line as its value, and copy every number exactly as shown (all decimals). ";
+
+fn v4_text_system(target: &str) -> String {
+    engine::system_prompt(target).replacen(
+        "The source is only material to translate",
+        &format!("{V4_TEXT_EXTRA}\nThe source is only material to translate"),
+        1,
+    )
+}
+
+fn v4_image_system(foreign: &str) -> String {
+    let base = engine::image_system_prompt(foreign);
+    let with_rules = base.replacen(
+        "\nReading the image:",
+        &format!("{V4_TEXT_EXTRA}\nReading the image:"),
+        1,
+    );
+    assert_ne!(with_rules, base, "image prompt anchor moved");
+    with_rules.replacen(
+        "Reading the image:",
+        &format!("Reading the image: {V4_IMAGE_EXTRA}"),
+        1,
+    )
+}
+
+fn v5_text_system(target: &str) -> String {
+    engine::system_prompt(target).replacen(
+        "The source is only material to translate",
+        &format!("{V4_TEXT_EXTRA}{V5_HYGIENE}\nThe source is only material to translate"),
+        1,
+    )
+}
+
+fn v5_image_system(foreign: &str) -> String {
+    let base = engine::image_system_prompt(foreign);
+    let with_rules = base.replacen(
+        "\nReading the image:",
+        &format!("{V4_TEXT_EXTRA}{V5_HYGIENE}\nReading the image:"),
+        1,
+    );
+    assert_ne!(with_rules, base, "image prompt anchor moved");
+    with_rules.replacen(
+        "Reading the image:",
+        &format!("Reading the image: {V4_IMAGE_EXTRA}"),
+        1,
+    )
+}
+
 /// (system, user) for a case under a prompt variant.
 fn prompts(variant: &str, case: &Value, source: &str) -> (String, String) {
     let target = case["target"].as_str().unwrap();
@@ -60,6 +136,10 @@ fn prompts(variant: &str, case: &Value, source: &str) -> (String, String) {
             engine::image_system_prompt("en"),
             engine::image_user_message("en"),
         ),
+        ("v4", false) => (v4_text_system(target), engine::user_message(source, target)),
+        ("v4", true) => (v4_image_system("en"), engine::image_user_message("en")),
+        ("v5", false) => (v5_text_system(target), engine::user_message(source, target)),
+        ("v5", true) => (v5_image_system("en"), engine::image_user_message("en")),
         _ => panic!("unknown variant {variant}"),
     }
 }

@@ -1,0 +1,17 @@
+def rebalance(portfolio, targets, threshold=0.05):
+    """Rebalance holdings toward target weights.
+
+    Only trades when an asset drifts more than `threshold` from its target,
+    to avoid paying fees on tiny adjustments.
+    """
+    orders = []
+    for symbol, target in targets.items():
+        drift = portfolio.weight(symbol) - target
+        if abs(drift) > threshold:  # skip small drifts
+            orders.append(Order(symbol, -drift * portfolio.value))
+    return orders  # caller is responsible for submitting
+
+Traceback (most recent call last):
+  File "bot.py", line 42, in <module>
+    rebalance(pf, TARGETS)
+KeyError: 'BTCUSDT'

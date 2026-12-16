@@ -1,0 +1,14 @@
+**Bug: memory leak after upgrading to v3.2**
+
+Repro steps:
+1. Start the worker with `--concurrency 8`
+2. Enqueue ~10k jobs
+3. Watch RSS grow until the container gets OOM-killed
+
+I bisected it to #4821 (the switch to the new connection pool). Reverting that commit fixes it locally. Could be related to the flaky `test_pool_shutdown` we've been seeing on CI.
+
+---
+
+> Thanks for the detailed report! I can reproduce on Linux but not on macOS. Looks like connections aren't returned to the pool when a job times out. I'll put up a fix behind a feature flag so we can roll it out gradually.
+
+LGTM once CI is green. One nit: please add a regression test.
