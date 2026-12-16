@@ -45,6 +45,7 @@
     thinkOff: boolean;
     fastOnly: boolean;
     usedOnly: boolean;
+    starOnly: boolean;
     hideVariants: boolean;
     vendor: string;
     released: string;
@@ -58,6 +59,7 @@
     thinkOff: false,
     fastOnly: false,
     usedOnly: false,
+    starOnly: false,
     hideVariants: true,
     vendor: "",
     released: "",
@@ -220,11 +222,13 @@
 
   const filtered = $derived(
     byProvider.filter((m) => {
-      // The model the slot uses now always stays in view.
-      if (m.id === current) return true;
+      // The model the slot uses now always stays in view (but not in the
+      // favorites-only view, which shows exactly the starred models).
+      if (m.id === current && !f.starOnly) return true;
       const kept = inUse.includes(m.id) || starred.includes(m.id);
       if (imageOnly && !m.image_input) return false;
       if (f.usedOnly && !kept) return false;
+      if (f.starOnly && !starred.includes(m.id)) return false;
       if (f.hideVariants && !kept && isVariant(m)) return false;
       if (f.vendor && vendorOf(m) !== f.vendor) return false;
       if (f.freeOnly && !(m.price_in === 0 && m.price_out === 0)) return false;
@@ -401,6 +405,12 @@
       >
       <button
         class="chip"
+        aria-pressed={f.starOnly}
+        title="☆ 한 모델만 (비교 즐겨찾기)"
+        onclick={() => (f.starOnly = !f.starOnly)}>★ 즐겨찾기</button
+      >
+      <button
+        class="chip"
         aria-pressed={f.usedOnly}
         title="기본·폴백·이미지 모델과 ☆ 한 모델"
         onclick={() => (f.usedOnly = !f.usedOnly)}>사용 중</button
@@ -531,7 +541,11 @@
       </tbody>
     </table>
     {#if !loading && rows.length === 0}
-      <p class="empty muted">조건에 맞는 모델이 없습니다.</p>
+      <p class="empty muted">
+        {f.starOnly && starred.length === 0
+          ? "즐겨찾기한 모델이 없습니다. 목록에서 ☆를 눌러 추가하세요."
+          : "조건에 맞는 모델이 없습니다."}
+      </p>
     {/if}
   </div>
 
