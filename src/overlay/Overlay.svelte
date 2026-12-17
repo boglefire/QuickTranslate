@@ -103,9 +103,12 @@
       }
       requestAnimationFrame(() => requestAnimationFrame(() => invoke("overlay_ready")));
     });
-    win.listen<Rect | null>("qt://overlay-drag", (event) => {
+    win.listen<{ rect: Rect | null; here: boolean }>("qt://overlay-drag", (event) => {
       dragging = true;
-      shared = event.payload;
+      shared = event.payload.rect;
+      // The cursor left this monitor: this page gets no more pointer events,
+      // so draw the app's rectangle (it follows the real cursor).
+      if (!event.payload.here) local = false;
     });
   });
 </script>

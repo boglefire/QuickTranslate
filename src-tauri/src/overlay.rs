@@ -318,6 +318,12 @@ impl Overlays {
                 && region.x + region.width > origin.x
                 && region.y < origin.y + size.height as i32
                 && region.y + region.height > origin.y;
+            // Whether the cursor is on this overlay's monitor: off it, the
+            // page gets no pointer events and must draw from this rectangle.
+            let here = now.0 >= origin.x
+                && now.1 >= origin.y
+                && now.0 < origin.x + size.width as i32
+                && now.1 < origin.y + size.height as i32;
             let rect = inside.then(|| {
                 serde_json::json!({
                     "left": (region.x - origin.x) as f64 / scale,
@@ -326,6 +332,7 @@ impl Overlays {
                     "height": region.height as f64 / scale,
                 })
             });
+            let payload = serde_json::json!({ "rect": rect, "here": here });
             // An overlay the selection is not on needs one null, not one per move.
             let mut sent = self.drag_sent.lock().unwrap();
             let was_inside = sent.contains(&label);
@@ -338,7 +345,7 @@ impl Overlays {
                 sent.remove(&label);
             }
             drop(sent);
-            let _ = window.emit_to(label.as_str(), DRAG_EVENT, rect);
+            let _ = window.emit_to(label.as_str(), DRAG_EVENT, payload);
         }
     }
 
