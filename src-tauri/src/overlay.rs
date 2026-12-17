@@ -222,7 +222,7 @@ fn watch_release(app: AppHandle) {
         let started = Instant::now();
         let mut shown: Option<(i32, i32)> = None;
         while started.elapsed() < Duration::from_secs(120) {
-            std::thread::sleep(Duration::from_millis(8));
+            std::thread::sleep(Duration::from_millis(4));
             if !overlays.active.load(Ordering::SeqCst) {
                 return;
             }

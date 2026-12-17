@@ -9,14 +9,23 @@
 
   let start = $state<Point | null>(null);
   let end = $state<Point | null>(null);
-  // Sent by the app from the real cursor, for every monitor; preferred over
-  // this page's own pointer points, which go wrong once the drag leaves it.
+  // While the pointer is on this monitor its own events draw the rectangle at
+  // once. Once it leaves (or on another monitor), the rectangle the app sends
+  // from the real cursor is used: this page's points go wrong off its monitor.
+  let local = $state(false);
   let dragging = $state(false);
   let viewport = $state({ width: window.innerWidth, height: window.innerHeight });
   let shared = $state<Rect | null>(null);
 
   const rect = $derived(
-    dragging
+    start && end && local
+      ? {
+          left: Math.min(start.x, end.x),
+          top: Math.min(start.y, end.y),
+          width: Math.abs(start.x - end.x),
+          height: Math.abs(start.y - end.y),
+        }
+      : dragging
       ? shared
       : start && end
       ? {
@@ -41,13 +50,18 @@
     if (event.button !== 0) return;
     start = { x: event.clientX, y: event.clientY };
     end = start;
+    local = true;
     // No pointer capture: on a monitor at negative screen x WebView2 then
     // reports clientX as 0 for the whole drag.
     invoke("overlay_down", { x: event.clientX, y: event.clientY });
   }
 
   function move(event: PointerEvent) {
-    if (start) end = { x: event.clientX, y: event.clientY };
+    if (!start) return;
+    // Off this monitor the point reads pinned to the window's edge.
+    const { clientX: x, clientY: y } = event;
+    local = x > 0.5 && y > 0.5 && x < window.innerWidth - 0.5 && y < window.innerHeight - 0.5;
+    if (local) end = { x, y };
   }
 
   // A drag may end on another monitor's overlay, so every overlay reports it.
