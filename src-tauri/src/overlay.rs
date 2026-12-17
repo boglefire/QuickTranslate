@@ -22,6 +22,8 @@ pub struct Overlays {
     labels: Mutex<Vec<String>>,
     active: AtomicBool,
     last_region: Mutex<Option<Region>>,
+    /// Where the drag started, in physical virtual-desktop pixels.
+    drag_start: Mutex<Option<(i32, i32)>>,
 }
 
 impl Overlays {
@@ -47,6 +49,7 @@ impl Overlays {
             return;
         }
         self.prepare(app);
+        *self.drag_start.lock().unwrap() = None;
         let monitors = app.available_monitors().unwrap_or_default();
         let labels = self.labels.lock().unwrap().clone();
         let cursor = app.cursor_position().ok();
@@ -102,19 +105,51 @@ impl Overlays {
             }
         }
         self.active.store(false, Ordering::SeqCst);
+        *self.drag_start.lock().unwrap() = None;
     }
 
-    /// The user released the mouse: convert to physical pixels and translate.
-    pub fn select(&self, app: &AppHandle, window: &WebviewWindow, css: [f64; 4]) {
-        let scale = window.scale_factor().unwrap_or(1.0);
-        let origin = window.outer_position().unwrap_or_default();
-        let to_physical = |v: f64| (v * scale).round() as i32;
-        let region = Region::from_corners(
-            origin.x + to_physical(css[0]),
-            origin.y + to_physical(css[1]),
-            origin.x + to_physical(css[2]),
-            origin.y + to_physical(css[3]),
-        );
+    /// The mouse went down on an overlay, at CSS point (x, y) of that window.
+    pub fn drag_begin(&self, window: &WebviewWindow, x: f64, y: f64) {
+        if !self.active.load(Ordering::SeqCst) {
+            return;
+        }
+        let start = to_physical(window, x, y);
+        *self.drag_start.lock().unwrap() = Some(start);
+        watch_release(window.app_handle().clone());
+    }
+
+    /// The button came up but no overlay reported it (a drag that crossed to
+    /// another monitor): finish at the real cursor position.
+    fn release_without_event(&self, app: &AppHandle) {
+        if self.drag_start.lock().unwrap().is_none() {
+            return;
+        }
+        // Take the label out first: drag_end locks `labels` again.
+        let first = self.labels.lock().unwrap().first().cloned();
+        if let Some(window) = first.and_then(|label| app.get_webview_window(&label)) {
+            logger::log("region drag ended outside the overlays; using the cursor");
+            self.drag_end(app, &window, 0.0, 0.0, true);
+        }
+    }
+
+    /// The mouse was released, at CSS point (x, y) of the overlay that saw it.
+    ///
+    /// Once a drag leaves its monitor, WebView2 pins the point to that window's
+    /// edge (clientX reads 0 on a monitor at negative x), so a point on the
+    /// edge is replaced by the real cursor position.
+    pub fn drag_end(&self, app: &AppHandle, window: &WebviewWindow, x: f64, y: f64, edge: bool) {
+        let Some((x1, y1)) = self.drag_start.lock().unwrap().take() else {
+            return;
+        };
+        let end = if edge {
+            cursor(app)
+        } else {
+            Some(to_physical(window, x, y))
+        };
+        let Some((x2, y2)) = end else {
+            return;
+        };
+        let region = Region::from_corners(x1, y1, x2, y2);
         self.hide_all(app);
         if region.width < MIN_SIZE || region.height < MIN_SIZE {
             logger::log("region selection too small; ignored");
@@ -132,6 +167,59 @@ impl Overlays {
             None => self.begin(app),
         }
     }
+}
+
+/// Watch the left button during a drag. WebView2 can drop the button-up when
+/// the drag ends on another monitor's overlay; then this finishes the drag.
+#[cfg(windows)]
+fn watch_release(app: AppHandle) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    // GetAsyncKeyState reads the physical buttons; the primary one is the
+    // right button when the user swapped them.
+    let primary = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+        VK_RBUTTON
+    } else {
+        VK_LBUTTON
+    };
+    std::thread::spawn(move || {
+        let overlays = app.state::<Overlays>();
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_secs(120) {
+            std::thread::sleep(Duration::from_millis(15));
+            if !overlays.active.load(Ordering::SeqCst)
+                || overlays.drag_start.lock().unwrap().is_none()
+            {
+                return;
+            }
+            let down = unsafe { GetAsyncKeyState(primary.0 as i32) } as u16 & 0x8000 != 0;
+            if !down {
+                // Give the page's own button-up (exact point) a moment first.
+                std::thread::sleep(Duration::from_millis(120));
+                overlays.release_without_event(&app);
+                return;
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+fn watch_release(_app: AppHandle) {}
+
+/// A CSS point of an overlay window, in physical virtual-desktop pixels.
+fn to_physical(window: &WebviewWindow, x: f64, y: f64) -> (i32, i32) {
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let origin = window.outer_position().unwrap_or_default();
+    (
+        origin.x + (x * scale).round() as i32,
+        origin.y + (y * scale).round() as i32,
+    )
+}
+
+fn cursor(app: &AppHandle) -> Option<(i32, i32)> {
+    app.cursor_position()
+        .ok()
+        .map(|p| (p.x.round() as i32, p.y.round() as i32))
 }
 
 fn create_window(app: &AppHandle, label: &str) -> tauri::Result<()> {

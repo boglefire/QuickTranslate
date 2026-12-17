@@ -30,19 +30,29 @@
     if (event.button !== 0) return;
     start = { x: event.clientX, y: event.clientY };
     end = start;
-    (event.currentTarget as Element).setPointerCapture(event.pointerId);
+    // No pointer capture: on a monitor at negative screen x WebView2 then
+    // reports clientX as 0 for the whole drag.
+    invoke("overlay_down", { x: event.clientX, y: event.clientY });
   }
 
   function move(event: PointerEvent) {
     if (start) end = { x: event.clientX, y: event.clientY };
   }
 
+  // A drag may end on another monitor's overlay, so every overlay reports it.
   function up(event: PointerEvent) {
-    if (!start || event.button !== 0) return;
-    const from = start;
+    if (event.button !== 0) return;
     start = null;
     end = null;
-    invoke("overlay_select", { x1: from.x, y1: from.y, x2: event.clientX, y2: event.clientY });
+    // A drag that left this monitor reads as pinned to the window's edge;
+    // then the app uses the real cursor position instead.
+    const margin = 2;
+    const edge =
+      event.clientX < margin ||
+      event.clientY < margin ||
+      event.clientX > window.innerWidth - margin ||
+      event.clientY > window.innerHeight - margin;
+    invoke("overlay_up", { x: event.clientX, y: event.clientY, edge });
   }
 
   function onKey(event: KeyboardEvent) {

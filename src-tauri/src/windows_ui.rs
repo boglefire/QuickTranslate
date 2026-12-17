@@ -411,7 +411,10 @@ pub fn picker_context(
         // "compare:<popup label>:<text|image>"
         _ => None,
     };
-    let mut in_use = vec![settings.primary.model.clone(), settings.fallback.model.clone()];
+    let mut in_use = vec![
+        settings.primary.model.clone(),
+        settings.fallback.model.clone(),
+    ];
     in_use.extend(settings.image_model.as_ref().map(|m| m.model.clone()));
     let mut starred: Vec<String> = settings.favorites.iter().map(|f| f.model.clone()).collect();
     starred.dedup();
@@ -431,7 +434,8 @@ pub fn favorite_model(app: AppHandle, model: String, on: bool) -> Result<Vec<Str
     let saved = change_settings(&app, |s| {
         if on {
             if !s.favorites.iter().any(|f| f.model == model) {
-                s.favorites.push(crate::settings::ModelChoice::new(&model, None));
+                s.favorites
+                    .push(crate::settings::ModelChoice::new(&model, None));
             }
         } else {
             s.favorites.retain(|f| f.model != model);

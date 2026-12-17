@@ -305,16 +305,20 @@ fn set_font_size(
 }
 
 #[tauri::command]
-fn overlay_select(
+fn overlay_down(window: WebviewWindow, overlays: tauri::State<Overlays>, x: f64, y: f64) {
+    overlays.drag_begin(&window, x, y);
+}
+
+#[tauri::command]
+fn overlay_up(
     window: WebviewWindow,
     app: AppHandle,
     overlays: tauri::State<Overlays>,
-    x1: f64,
-    y1: f64,
-    x2: f64,
-    y2: f64,
+    x: f64,
+    y: f64,
+    edge: bool,
 ) {
-    overlays.select(&app, &window, [x1, y1, x2, y2]);
+    overlays.drag_end(&app, &window, x, y, edge);
 }
 
 #[tauri::command]
@@ -534,7 +538,8 @@ pub fn run() {
             compare_make_default,
             favorite_toggle,
             set_font_size,
-            overlay_select,
+            overlay_down,
+            overlay_up,
             overlay_cancel,
             windows_ui::settings_get,
             windows_ui::settings_save,

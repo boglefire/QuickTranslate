@@ -194,7 +194,11 @@ impl Popups {
         };
         // Reset size and position before the page hears about the new job, so it
         // measures the reset window rather than the previous translation's size.
-        if !was_visible && let Some(window) = app.get_webview_window(&label) {
+        // A reused window stays where the user left it, unless the new text or
+        // region is on another monitor: then it follows to that monitor.
+        if let Some(window) = app.get_webview_window(&label)
+            && (!was_visible || !same_monitor(&window, anchor))
+        {
             let size = Size {
                 width: settings.popup_width,
                 max_height: settings.popup_max_height,
@@ -392,6 +396,23 @@ impl Popups {
             slots.iter().map(|s| s.label.clone()).collect()
         };
         labels.iter().for_each(|label| self.emit(app, label));
+    }
+}
+
+/// Whether the window is on the monitor of the region (or else the cursor).
+fn same_monitor(window: &tauri::WebviewWindow, anchor: Option<Region>) -> bool {
+    let point = match anchor {
+        Some(r) => Some(((r.x + r.width / 2) as f64, (r.y + r.height / 2) as f64)),
+        None => window.cursor_position().ok().map(|c| (c.x, c.y)),
+    };
+    let Some((x, y)) = point else {
+        return true;
+    };
+    let target = window.monitor_from_point(x, y).ok().flatten();
+    let current = window.current_monitor().ok().flatten();
+    match (target, current) {
+        (Some(a), Some(b)) => a.position() == b.position(),
+        _ => true,
     }
 }
 
