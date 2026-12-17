@@ -17,6 +17,8 @@ pub enum HotkeyEvent {
     MouseDown(i32, i32),
     /// Esc right after a popup appeared: close that popup.
     EscapePopup,
+    /// Esc while the region selection is up: cancel it.
+    EscapeSelection,
 }
 
 static SENDER: OnceLock<Sender<HotkeyEvent>> = OnceLock::new();
@@ -27,6 +29,14 @@ static C_DOWN: AtomicBool = AtomicBool::new(false);
 /// app underneath; while armed, the first Esc closes the new popup instead.
 /// Any mouse click disarms it, handing Esc back to the apps.
 static ESC_ARMED: AtomicBool = AtomicBool::new(false);
+
+/// Set while the region selection is up: Esc cancels it wherever the
+/// keyboard focus is (the overlay may not have managed to take it).
+static SELECTING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_selecting(on: bool) {
+    SELECTING.store(on, Ordering::SeqCst);
+}
 
 pub fn arm_escape() {
     ESC_ARMED.store(true, Ordering::SeqCst);
@@ -101,6 +111,15 @@ unsafe extern "system" fn hook_proc(
 
     if code >= 0 {
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if info.vkCode == VK_ESCAPE
+            && (wparam.0 as u32 == WM_KEYDOWN)
+            && SELECTING.load(Ordering::SeqCst)
+        {
+            if let Some(sender) = SENDER.get() {
+                let _ = sender.send(HotkeyEvent::EscapeSelection);
+            }
+            return windows::Win32::Foundation::LRESULT(1);
+        }
         if info.vkCode == VK_ESCAPE
             && (wparam.0 as u32 == WM_KEYDOWN)
             && ESC_ARMED.load(Ordering::SeqCst)

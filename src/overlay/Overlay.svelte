@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
 
   type Point = { x: number; y: number };
 
@@ -16,6 +16,10 @@
   let dragging = $state(false);
   let viewport = $state({ width: window.innerWidth, height: window.innerHeight });
   let shared = $state<Rect | null>(null);
+  // This monitor's still picture (the screen is frozen while selecting).
+  type Strip = { url: string; top: number; height: number };
+  let shots = $state<Strip[]>([]);
+  let shotImages: HTMLImageElement[] = $state([]);
 
   const rect = $derived(
     start && end && local
@@ -82,11 +86,22 @@
 
   onMount(() => {
     const win = getCurrentWebviewWindow();
-    win.listen("qt://overlay-reset", () => {
+    win.listen<{ shots: Strip[] }>("qt://overlay-reset", async (event) => {
       start = null;
       end = null;
       dragging = false;
       shared = null;
+      local = false;
+      shots = event.payload.shots;
+      // Show the window only once the picture is decoded and painted, so it
+      // never flashes black.
+      await tick();
+      try {
+        await Promise.all(shotImages.slice(0, shots.length).map((image) => image?.decode()));
+      } catch {
+        // Show anyway: a missing picture is better than no selection.
+      }
+      requestAnimationFrame(() => requestAnimationFrame(() => invoke("overlay_ready")));
     });
     win.listen<Rect | null>("qt://overlay-drag", (event) => {
       dragging = true;
@@ -99,6 +114,18 @@
   onkeydown={onKey}
   onresize={() => (viewport = { width: window.innerWidth, height: window.innerHeight })}
 />
+
+{#each shots as strip, i (strip.url)}
+  <img
+    class="shot"
+    src={strip.url}
+    alt=""
+    draggable="false"
+    style:top="{strip.top * 100}vh"
+    style:height="{strip.height * 100}vh"
+    bind:this={shotImages[i]}
+  />
+{/each}
 
 <main
   class="overlay"
@@ -136,7 +163,18 @@
 <style>
   :global(html),
   :global(body) {
-    background: transparent;
+    margin: 0;
+    background: #000;
+    overflow: hidden;
+  }
+
+  .shot {
+    position: fixed;
+    left: 0;
+    width: 100vw;
+    display: block;
+    pointer-events: none;
+    user-select: none;
   }
 
   .overlay {

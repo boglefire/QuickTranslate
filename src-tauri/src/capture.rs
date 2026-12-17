@@ -32,6 +32,60 @@ pub struct Rgba {
     pub pixels: Vec<u8>,
 }
 
+/// Build `region` from monitor pictures (`rect` = where each sits on the
+/// virtual desktop). Parts no monitor covers come out black.
+pub fn compose(parts: &[(Region, &Rgba)], region: Region) -> Rgba {
+    let (w, h) = (region.width.max(0) as usize, region.height.max(0) as usize);
+    let mut pixels = vec![0u8; w * h * 4];
+    for px in pixels.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+    for (rect, image) in parts {
+        let left = region.x.max(rect.x);
+        let right = (region.x + region.width).min(rect.x + rect.width);
+        let top = region.y.max(rect.y);
+        let bottom = (region.y + region.height).min(rect.y + rect.height);
+        if right <= left || bottom <= top {
+            continue;
+        }
+        let run = (right - left) as usize * 4;
+        for y in top..bottom {
+            let src = ((y - rect.y) as usize * image.width as usize + (left - rect.x) as usize) * 4;
+            let dst = ((y - region.y) as usize * w + (left - region.x) as usize) * 4;
+            pixels[dst..dst + run].copy_from_slice(&image.pixels[src..src + run]);
+        }
+    }
+    Rgba {
+        width: w as u32,
+        height: h as u32,
+        pixels,
+    }
+}
+
+/// A JPEG for showing a picture on screen (not for translation): a few MB
+/// instead of 33 MB of BMP for a 4K monitor, so the overlay loads it fast.
+#[cfg(test)]
+pub fn jpeg(image: &Rgba, quality: u8) -> Result<Vec<u8>, String> {
+    jpeg_rows(image, 0, image.height, quality)
+}
+
+/// A JPEG of rows `top..top + rows` only (strips are encoded in parallel).
+pub fn jpeg_rows(image: &Rgba, top: u32, rows: u32, quality: u8) -> Result<Vec<u8>, String> {
+    let stride = image.width as usize * 4;
+    let pixels = &image.pixels[top as usize * stride..(top + rows) as usize * stride];
+    let mut out = Vec::with_capacity(pixels.len() / 8);
+    let encoder = jpeg_encoder::Encoder::new(&mut out, quality);
+    encoder
+        .encode(
+            pixels,
+            image.width as u16,
+            rows as u16,
+            jpeg_encoder::ColorType::Rgba,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 /// A PNG ready to send, with a stable fingerprint for the result cache.
 #[derive(Clone)]
 pub struct PngImage {
@@ -74,9 +128,9 @@ fn fingerprint(pixels: &[u8], width: u32, height: u32) -> u64 {
 #[cfg(windows)]
 pub fn grab(region: Region) -> Result<Rgba, String> {
     use windows::Win32::Graphics::Gdi::{
-        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
-        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ROP_CODE,
-        ReleaseDC, SRCCOPY, SelectObject,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ROP_CODE, ReleaseDC, SRCCOPY,
+        SelectObject,
     };
     if region.width <= 0 || region.height <= 0 {
         return Err("empty region".into());
@@ -99,7 +153,9 @@ pub fn grab(region: Region) -> Result<Rgba, String> {
             Some(screen),
             region.x,
             region.y,
-            ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0),
+            // No CAPTUREBLT: with DWM the screen DC already holds every
+            // window as composed, and the flag makes a 4K grab much slower.
+            ROP_CODE(SRCCOPY.0),
         );
         let mut info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -153,6 +209,42 @@ pub fn grab(_region: Region) -> Result<Rgba, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compose_joins_monitors_and_blacks_out_gaps() {
+        // Two 1x1 monitors side by side: red at (0,0), green at (1,0).
+        let red = Rgba {
+            width: 1,
+            height: 1,
+            pixels: vec![255, 0, 0, 255],
+        };
+        let green = Rgba {
+            width: 1,
+            height: 1,
+            pixels: vec![0, 255, 0, 255],
+        };
+        let at = |x| Region {
+            x,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        let out = compose(
+            &[(at(0), &red), (at(1), &green)],
+            Region {
+                x: 0,
+                y: 0,
+                width: 3,
+                height: 1,
+            },
+        );
+        assert_eq!(
+            out.pixels,
+            vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 0, 255]
+        );
+        let file = jpeg(&out, 90).expect("jpeg");
+        assert_eq!(&file[..2], &[0xFF, 0xD8]);
+    }
 
     #[test]
     fn region_from_any_drag_direction() {

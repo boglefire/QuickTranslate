@@ -315,6 +315,11 @@ fn overlay_up(app: AppHandle, overlays: tauri::State<Overlays>) {
 }
 
 #[tauri::command]
+fn overlay_ready(window: WebviewWindow, overlays: tauri::State<Overlays>) {
+    overlays.ready(&window);
+}
+
+#[tauri::command]
 fn overlay_cancel(app: AppHandle, overlays: tauri::State<Overlays>) {
     overlays.cancel(&app);
 }
@@ -369,6 +374,11 @@ fn start_hotkey(app: &AppHandle, interval_ms: u64) {
                     // Copying inside our own popup must not translate the translation.
                     hotkey::HotkeyEvent::DoubleCopy if foreground_is_ours() => {
                         logger::log("double copy inside popup ignored");
+                    }
+                    hotkey::HotkeyEvent::EscapeSelection => {
+                        let handle = app.clone();
+                        let _ = app
+                            .run_on_main_thread(move || handle.state::<Overlays>().cancel(&handle));
                     }
                     hotkey::HotkeyEvent::EscapePopup => {
                         let handle = app.clone();
@@ -499,6 +509,9 @@ pub fn run() {
     let run_at_login = settings.run_at_login;
     let interval = settings.trigger_interval_ms;
     tauri::Builder::default()
+        .register_uri_scheme_protocol("qtshot", |ctx, request| {
+            overlay::serve_shot(ctx.app_handle(), &request)
+        })
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
         .plugin(tauri_plugin_dialog::init())
         .manage(Engine::new(settings))
@@ -533,6 +546,7 @@ pub fn run() {
             set_font_size,
             overlay_down,
             overlay_up,
+            overlay_ready,
             overlay_cancel,
             windows_ui::settings_get,
             windows_ui::settings_save,

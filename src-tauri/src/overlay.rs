@@ -3,17 +3,26 @@
 //! One overlay window per monitor is created ahead of time and kept hidden,
 //! so the hotkey shows it instantly. Each window covers exactly one monitor,
 //! so its CSS pixels map to physical pixels with a single scale factor.
+//!
+//! The screen is frozen first, as in Snipaste: every monitor is captured at
+//! once and its overlay, an opaque window, shows that still picture with the
+//! dim and the selection drawn over it. Nothing behind has to be composited
+//! through a transparent window while dragging, and the region is cut from
+//! the very picture the user selected on.
 
 use crate::capture::{self, Region};
 use crate::engine::{self, Engine};
 use crate::logger;
 use crate::popup::{BROWSER_ARGS, Popups};
-use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const RESET_EVENT: &str = "qt://overlay-reset";
+/// Where the overlays load their still pictures (the `qtshot` scheme).
+pub const SHOT_ORIGIN: &str = "http://qtshot.localhost";
 /// The selection rectangle in the receiving overlay's CSS pixels (or null).
 pub const DRAG_EVENT: &str = "qt://overlay-drag";
 /// Drags smaller than this (physical px) are treated as a stray click.
@@ -28,6 +37,44 @@ pub struct Overlays {
     drag_start: Mutex<Option<(i32, i32)>>,
     /// Overlays that currently show part of the selection.
     drag_sent: Mutex<std::collections::HashSet<String>>,
+    /// Each monitor's still picture, by overlay label.
+    frozen: Mutex<Vec<Still>>,
+    /// The overlay to give keyboard focus (under the cursor), for Esc.
+    focus: Mutex<Option<String>>,
+    /// Bumped on every start and end, so late work for an old one is dropped.
+    session: AtomicU64,
+}
+
+struct Still {
+    label: String,
+    rect: Region,
+    /// The pixels regions are cut from (exact, never re-encoded).
+    image: Arc<capture::Rgba>,
+    /// What the overlay shows: horizontal strips, encoded in parallel.
+    strips: Vec<Strip>,
+}
+
+struct Strip {
+    top: u32,
+    rows: u32,
+    jpeg: Arc<Vec<u8>>,
+}
+
+/// Strips per monitor picture: encoding a 4K JPEG whole takes over 100 ms.
+const STRIPS: u32 = 4;
+
+#[derive(Clone, serde::Serialize)]
+struct Reset {
+    /// This overlay's still picture, as strips from top to bottom.
+    shots: Vec<ShotStrip>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct ShotStrip {
+    url: String,
+    /// Position and height as fractions of the window height.
+    top: f64,
+    height: f64,
 }
 
 impl Overlays {
@@ -47,54 +94,184 @@ impl Overlays {
         }
     }
 
-    /// Dim every monitor and wait for the user to drag a region.
+    /// Freeze the screen and wait for the user to drag a region on it.
     pub fn begin(&self, app: &AppHandle) {
         if self.active.swap(true, Ordering::SeqCst) {
             return;
         }
         self.prepare(app);
         *self.drag_start.lock().unwrap() = None;
+        let session = self.session.fetch_add(1, Ordering::SeqCst) + 1;
+        logger::log("region selection requested");
+        crate::hotkey::set_selecting(true);
+        let app = app.clone();
+        // Off the hotkey's thread: the capture takes some milliseconds.
+        std::thread::spawn(move || app.state::<Overlays>().freeze(&app, session));
+    }
+
+    /// Capture every monitor at once, then lay each overlay on its monitor
+    /// with that picture. An overlay shows itself once its picture is painted.
+    fn freeze(&self, app: &AppHandle, session: u64) {
+        let started = Instant::now();
         let monitors = app.available_monitors().unwrap_or_default();
         let labels = self.labels.lock().unwrap().clone();
+        let rects: Vec<Region> = monitors
+            .iter()
+            .map(|m| Region {
+                x: m.position().x,
+                y: m.position().y,
+                width: m.size().width as i32,
+                height: m.size().height as i32,
+            })
+            .collect();
+        // Translation popups stay out of the picture, as out of a capture.
+        let popups = app.state::<Popups>();
+        popups.exclude_from_capture(app, true);
+        let grabs: Vec<Result<(capture::Rgba, Vec<Strip>), String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = rects
+                .iter()
+                .map(|&rect| {
+                    scope.spawn(move || {
+                        let t0 = Instant::now();
+                        let image = capture::grab(rect)?;
+                        let t1 = t0.elapsed().as_millis();
+                        let strips = encode_strips(&image)?;
+                        logger::log(&format!(
+                            "monitor at ({},{}) grabbed in {t1}ms, jpeg {} KB in {}ms",
+                            rect.x,
+                            rect.y,
+                            strips.iter().map(|s| s.jpeg.len()).sum::<usize>() / 1024,
+                            t0.elapsed().as_millis() - t1
+                        ));
+                        Ok((image, strips))
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().unwrap_or_else(|_| Err("capture panicked".into())))
+                .collect()
+        });
+        popups.exclude_from_capture(app, false);
+        let mut stills = Vec::new();
+        for ((label, rect), grabbed) in labels.iter().zip(&rects).zip(grabs) {
+            match grabbed {
+                Ok((image, strips)) => stills.push(Still {
+                    label: label.clone(),
+                    rect: *rect,
+                    image: Arc::new(image),
+                    strips,
+                }),
+                Err(err) => logger::log(&format!("screen freeze failed on {label}: {err}")),
+            }
+        }
+        if stills.is_empty() {
+            self.hide_all(app);
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                engine::show_message(&handle, "화면을 캡처하지 못했습니다.")
+            });
+            return;
+        }
         let cursor = app.cursor_position().ok();
-        let mut focus: Option<WebviewWindow> = None;
-        for (index, label) in labels.iter().enumerate() {
+        let focus = stills
+            .iter()
+            .find(|s| {
+                cursor.is_some_and(|c| {
+                    let (x, y) = (c.x as i32, c.y as i32);
+                    x >= s.rect.x
+                        && y >= s.rect.y
+                        && x < s.rect.x + s.rect.width
+                        && y < s.rect.y + s.rect.height
+                })
+            })
+            .or(stills.first())
+            .map(|s| s.label.clone());
+        {
+            let mut frozen = self.frozen.lock().unwrap();
+            if !self.active.load(Ordering::SeqCst) || self.session.load(Ordering::SeqCst) != session
+            {
+                return;
+            }
+            *self.focus.lock().unwrap() = focus;
+            *frozen = stills;
+        }
+        logger::log(&format!(
+            "screen frozen ({} monitors) in {}ms",
+            rects.len(),
+            started.elapsed().as_millis()
+        ));
+        let layouts: Vec<(String, Vec<(u32, u32)>)> = self
+            .frozen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s.label.clone(),
+                    s.strips.iter().map(|p| (p.top, p.rows)).collect(),
+                )
+            })
+            .collect();
+        for (label, rect) in labels.iter().zip(&rects) {
             let Some(window) = app.get_webview_window(label) else {
                 continue;
             };
-            let Some(monitor) = monitors.get(index) else {
+            let Some((_, strips)) = layouts.iter().find(|(l, _)| l == label) else {
                 crate::win::hide(&window);
                 continue;
             };
-            let position = *monitor.position();
-            let size = *monitor.size();
-            // Position first: moving onto a monitor with another DPI may rescale
-            // the window, so the size is applied after it.
-            let _ = window.set_position(position);
-            let _ = window.set_size(size);
-            let _ = window.emit_to(label.as_str(), RESET_EVENT, ());
-            let under_cursor = cursor.is_some_and(|c| {
-                c.x >= position.x as f64
-                    && c.y >= position.y as f64
-                    && c.x < (position.x + size.width as i32) as f64
-                    && c.y < (position.y + size.height as i32) as f64
-            });
-            if under_cursor {
-                focus = Some(window.clone());
-            } else {
-                crate::win::show_no_activate(&window);
+            // Position first: moving onto a monitor with another DPI may
+            // rescale the window, so the size is applied after it.
+            let _ = window.set_position(tauri::PhysicalPosition::new(rect.x, rect.y));
+            let _ = window.set_size(tauri::PhysicalSize::new(
+                rect.width as u32,
+                rect.height as u32,
+            ));
+            let total = rect.height.max(1) as f64;
+            let reset = Reset {
+                shots: strips
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (top, rows))| ShotStrip {
+                        url: format!("{SHOT_ORIGIN}/{label}/{i}?n={session}"),
+                        top: *top as f64 / total,
+                        height: *rows as f64 / total,
+                    })
+                    .collect(),
+            };
+            let _ = window.emit_to(label.as_str(), RESET_EVENT, reset);
+        }
+        for label in labels.iter().skip(rects.len()) {
+            if let Some(window) = app.get_webview_window(label) {
+                crate::win::hide(&window);
             }
         }
-        // The monitor under the cursor gets keyboard focus, for Esc.
-        let focus = focus.or_else(|| {
-            labels
-                .first()
-                .and_then(|label| app.get_webview_window(label))
-        });
-        if let Some(window) = focus {
-            crate::win::show_activate(&window);
+    }
+
+    /// An overlay painted its still picture: show it (the one under the
+    /// cursor takes keyboard focus, for Esc).
+    pub fn ready(&self, window: &WebviewWindow) {
+        if !self.active.load(Ordering::SeqCst) {
+            return;
         }
-        logger::log("region selection started");
+        let label = window.label().to_string();
+        if !self.frozen.lock().unwrap().iter().any(|s| s.label == label) {
+            return;
+        }
+        if self.focus.lock().unwrap().as_deref() == Some(label.as_str()) {
+            crate::win::show_activate(window);
+            logger::log(&format!("region selection started on {label}"));
+        } else {
+            crate::win::show_no_activate(window);
+        }
+    }
+
+    /// One strip of an overlay's still picture.
+    pub fn shot_jpeg(&self, label: &str, index: usize) -> Option<Arc<Vec<u8>>> {
+        let frozen = self.frozen.lock().unwrap();
+        let still = frozen.iter().find(|s| s.label == label)?;
+        still.strips.get(index).map(|s| s.jpeg.clone())
     }
 
     pub fn cancel(&self, app: &AppHandle) {
@@ -109,7 +286,10 @@ impl Overlays {
             }
         }
         self.active.store(false, Ordering::SeqCst);
+        crate::hotkey::set_selecting(false);
+        self.session.fetch_add(1, Ordering::SeqCst);
         *self.drag_start.lock().unwrap() = None;
+        self.frozen.lock().unwrap().clear();
     }
 
     /// The mouse went down on an overlay, at CSS point (x, y) of that window.
@@ -185,13 +365,23 @@ impl Overlays {
             return;
         };
         let region = Region::from_corners(x1, y1, x2, y2);
+        // Cut the region from the still pictures the user selected on.
+        let still = {
+            let frozen = self.frozen.lock().unwrap();
+            let parts: Vec<(Region, &capture::Rgba)> =
+                frozen.iter().map(|s| (s.rect, s.image.as_ref())).collect();
+            (!parts.is_empty()).then(|| capture::compose(&parts, region))
+        };
         self.hide_all(app);
         if region.width < MIN_SIZE || region.height < MIN_SIZE {
             logger::log("region selection too small; ignored");
             return;
         }
         *self.last_region.lock().unwrap() = Some(region);
-        capture_and_translate(app, region, true);
+        match still {
+            Some(image) => translate_still(app, region, image),
+            None => capture_and_translate(app, region, true),
+        }
     }
 
     /// Translate the last region again; with none yet, start a selection.
@@ -272,7 +462,9 @@ fn create_window(app: &AppHandle, label: &str) -> tauri::Result<()> {
         .title("QuickTranslate 영역 선택")
         .decorations(false)
         .shadow(false)
-        .transparent(true)
+        // Opaque: it shows a still picture of its monitor, so nothing behind
+        // has to be composited through it.
+        .background_color(tauri::window::Color(0, 0, 0, 255))
         .always_on_top(true)
         .skip_taskbar(true)
         .resizable(false)
@@ -283,6 +475,92 @@ fn create_window(app: &AppHandle, label: &str) -> tauri::Result<()> {
         .build()?;
     crate::win::disable_transitions(&window);
     Ok(())
+}
+
+/// Serve `qtshot://<label>`: that overlay's still picture.
+pub fn serve_shot(
+    app: &AppHandle,
+    request: &tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    // /<label>/<strip>
+    let path = request.uri().path().trim_start_matches('/');
+    let (label, index) = path.rsplit_once('/').unwrap_or((path, "0"));
+    let index = index.parse().unwrap_or(0);
+    match app.state::<Overlays>().shot_jpeg(label, index) {
+        Some(bytes) => tauri::http::Response::builder()
+            .header("Content-Type", "image/jpeg")
+            .header("Cache-Control", "no-store")
+            .body(bytes.as_ref().clone())
+            .unwrap_or_default(),
+        None => tauri::http::Response::builder()
+            .status(404)
+            .body(Vec::new())
+            .unwrap_or_default(),
+    }
+}
+
+/// Encode a monitor picture as JPEG strips, one thread each.
+fn encode_strips(image: &capture::Rgba) -> Result<Vec<Strip>, String> {
+    let per = image.height.div_ceil(STRIPS).max(1);
+    let bands: Vec<(u32, u32)> = (0..image.height)
+        .step_by(per as usize)
+        .map(|top| (top, per.min(image.height - top)))
+        .collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = bands
+            .iter()
+            .map(|&(top, rows)| scope.spawn(move || capture::jpeg_rows(image, top, rows, 90)))
+            .collect();
+        bands
+            .iter()
+            .zip(handles)
+            .map(|(&(top, rows), h)| {
+                let jpeg = h.join().map_err(|_| "jpeg panicked".to_string())??;
+                Ok(Strip {
+                    top,
+                    rows,
+                    jpeg: Arc::new(jpeg),
+                })
+            })
+            .collect()
+    })
+}
+
+/// Encode a region cut from the still picture and translate it.
+fn translate_still(app: &AppHandle, region: Region, image: capture::Rgba) {
+    app.state::<Engine>().warm_up();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        match capture::encode(&image) {
+            Ok(image) => {
+                logger::log(&format!(
+                    "region {}x{} at ({},{}) cut from the still screen in {}ms",
+                    region.width,
+                    region.height,
+                    region.x,
+                    region.y,
+                    started.elapsed().as_millis()
+                ));
+                dump(&image);
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    engine::translate_image(&handle, image, Some(region))
+                });
+            }
+            Err(err) => logger::log(&format!("region encode failed: {err}")),
+        }
+    });
+}
+
+/// Diagnostics: QT_CAPTURE_DUMP=<file.png> keeps the last capture.
+fn dump(image: &capture::PngImage) {
+    if let Ok(path) = std::env::var("QT_CAPTURE_DUMP") {
+        use base64::Engine as _;
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&image.base64) {
+            let _ = std::fs::write(path, bytes);
+        }
+    }
 }
 
 /// Grab the region off-thread and hand the PNG to the engine.
@@ -308,15 +586,7 @@ fn capture_and_translate(app: &AppHandle, region: Region, after_overlay: bool) {
                     region.y,
                     started.elapsed().as_millis()
                 ));
-                // Diagnostics: QT_CAPTURE_DUMP=<file.png> keeps the last capture.
-                if let Ok(path) = std::env::var("QT_CAPTURE_DUMP") {
-                    use base64::Engine as _;
-                    if let Ok(bytes) =
-                        base64::engine::general_purpose::STANDARD.decode(&image.base64)
-                    {
-                        let _ = std::fs::write(path, bytes);
-                    }
-                }
+                dump(&image);
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     engine::translate_image(&handle, image, Some(region))
