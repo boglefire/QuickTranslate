@@ -406,9 +406,16 @@ fn start_hotkey(app: &AppHandle, interval_ms: u64) {
 
 #[cfg(windows)]
 pub(crate) fn foreground_is_ours() -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    let window = unsafe { GetForegroundWindow() };
+    // A hidden window of ours (a region overlay just closed) gets no keys.
+    if !unsafe { IsWindowVisible(window) }.as_bool() {
+        return false;
+    }
     let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
     pid == std::process::id()
 }
 

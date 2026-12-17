@@ -39,6 +39,11 @@ pub struct Overlays {
     drag_sent: Mutex<std::collections::HashSet<String>>,
     /// Each monitor's still picture, by overlay label.
     frozen: Mutex<Vec<Still>>,
+    /// The window that had the keyboard focus before the selection, to give
+    /// it back when the selection closes.
+    previous_focus: Mutex<isize>,
+    /// Overlays still painting their picture; all are revealed together.
+    painting: Mutex<std::collections::HashSet<String>>,
     /// The overlay to give keyboard focus (under the cursor), for Esc.
     focus: Mutex<Option<String>>,
     /// Bumped on every start and end, so late work for an old one is dropped.
@@ -103,6 +108,7 @@ impl Overlays {
         *self.drag_start.lock().unwrap() = None;
         let session = self.session.fetch_add(1, Ordering::SeqCst) + 1;
         logger::log("region selection requested");
+        *self.previous_focus.lock().unwrap() = crate::win::foreground();
         crate::hotkey::set_selecting(true);
         let app = app.clone();
         // Off the hotkey's thread: the capture takes some milliseconds.
@@ -240,8 +246,29 @@ impl Overlays {
                     })
                     .collect(),
             };
+            // Shown but cloaked: it draws the new picture off screen and is
+            // revealed only once every monitor's is painted, so nothing stale
+            // or half-drawn ever flashes.
+            crate::win::set_cloaked(&window, true);
+            crate::win::show_no_activate(&window);
+            self.painting.lock().unwrap().insert(label.clone());
             let _ = window.emit_to(label.as_str(), RESET_EVENT, reset);
         }
+        // Reveal anyway if a page never reports back.
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            let overlays = handle.state::<Overlays>();
+            if overlays.active.load(Ordering::SeqCst)
+                && overlays.session.load(Ordering::SeqCst) == session
+                && !overlays.painting.lock().unwrap().is_empty()
+            {
+                logger::log("region overlays revealed before painting finished");
+                overlays.painting.lock().unwrap().clear();
+                let inner = handle.clone();
+                let _ = handle.run_on_main_thread(move || inner.state::<Overlays>().reveal(&inner));
+            }
+        });
         for label in labels.iter().skip(rects.len()) {
             if let Some(window) = app.get_webview_window(label) {
                 crate::win::hide(&window);
@@ -256,14 +283,37 @@ impl Overlays {
             return;
         }
         let label = window.label().to_string();
-        if !self.frozen.lock().unwrap().iter().any(|s| s.label == label) {
+        let all_painted = {
+            let mut painting = self.painting.lock().unwrap();
+            painting.remove(&label) && painting.is_empty()
+        };
+        if all_painted {
+            self.reveal(window.app_handle());
+        }
+    }
+
+    /// Uncloak every overlay at once; the one under the cursor takes the
+    /// keyboard focus, for Esc.
+    fn reveal(&self, app: &AppHandle) {
+        if !self.active.load(Ordering::SeqCst) {
             return;
         }
-        if self.focus.lock().unwrap().as_deref() == Some(label.as_str()) {
-            crate::win::show_activate(window);
-            logger::log(&format!("region selection started on {label}"));
-        } else {
-            crate::win::show_no_activate(window);
+        let labels: Vec<String> = self
+            .frozen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| s.label.clone())
+            .collect();
+        let focus = self.focus.lock().unwrap().clone();
+        for label in &labels {
+            if let Some(window) = app.get_webview_window(label) {
+                crate::win::set_cloaked(&window, false);
+            }
+        }
+        if let Some(window) = focus.and_then(|l| app.get_webview_window(&l)) {
+            crate::win::show_activate(&window);
+            logger::log(&format!("region selection started on {}", window.label()));
         }
     }
 
@@ -283,9 +333,18 @@ impl Overlays {
         for label in self.labels.lock().unwrap().iter() {
             if let Some(window) = app.get_webview_window(label) {
                 crate::win::hide(&window);
+                crate::win::set_cloaked(&window, false);
             }
         }
-        self.active.store(false, Ordering::SeqCst);
+        self.painting.lock().unwrap().clear();
+        // The overlays had the focus: hand it back to the app the user was in,
+        // so keys (Esc for the popup, typing) do not go to a hidden window.
+        let was_active = self.active.swap(false, Ordering::SeqCst);
+        if was_active {
+            crate::win::restore_foreground(std::mem::take(
+                &mut *self.previous_focus.lock().unwrap(),
+            ));
+        }
         crate::hotkey::set_selecting(false);
         self.session.fetch_add(1, Ordering::SeqCst);
         *self.drag_start.lock().unwrap() = None;
@@ -551,9 +610,10 @@ fn translate_still(app: &AppHandle, region: Region, image: capture::Rgba) {
                 ));
                 dump(&image);
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    engine::translate_image(&handle, image, Some(region))
-                });
+                // The popup opens where the mouse was released, as Ctrl+C+C
+                // opens it at the mouse.
+                let _ =
+                    app.run_on_main_thread(move || engine::translate_image(&handle, image, None));
             }
             Err(err) => logger::log(&format!("region encode failed: {err}")),
         }

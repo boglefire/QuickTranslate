@@ -68,6 +68,26 @@ pub fn show_activate(window: &WebviewWindow) {
 }
 
 #[cfg(windows)]
+/// The window in front now (to give focus back to later).
+pub fn foreground() -> isize {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() }.0 as isize
+}
+
+#[cfg(windows)]
+/// Give the keyboard focus back to `window` (from `foreground`), if it still
+/// exists and is visible.
+pub fn restore_foreground(window: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible, SetForegroundWindow};
+    let hwnd = HWND(window as *mut core::ffi::c_void);
+    unsafe {
+        if window != 0 && IsWindow(Some(hwnd)).as_bool() && IsWindowVisible(hwnd).as_bool() {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(windows)]
 pub fn hide(window: &WebviewWindow) {
     use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
     match hwnd(window) {
@@ -98,6 +118,28 @@ pub fn disable_transitions(window: &WebviewWindow) {
     }
 }
 
+/// Cloak (or uncloak) a window: a cloaked window is shown and drawn but kept
+/// off the screen, so it can be revealed later already painted.
+#[cfg(windows)]
+pub fn set_cloaked(window: &WebviewWindow, cloaked: bool) {
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+    use windows::core::BOOL;
+    if let Some(hwnd) = hwnd(window) {
+        let value = BOOL::from(cloaked);
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK,
+                &value as *const BOOL as *const _,
+                std::mem::size_of::<BOOL>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_cloaked(_window: &WebviewWindow, _cloaked: bool) {}
+
 /// Keep a window out of (or back in) screen captures, so a visible popup never
 /// ends up in the region it is about to translate.
 #[cfg(windows)]
@@ -127,6 +169,14 @@ pub fn show_activate(window: &WebviewWindow) {
     let _ = window.show();
     let _ = window.set_focus();
 }
+
+#[cfg(not(windows))]
+pub fn foreground() -> isize {
+    0
+}
+
+#[cfg(not(windows))]
+pub fn restore_foreground(_window: isize) {}
 
 #[cfg(not(windows))]
 pub fn hide(window: &WebviewWindow) {
