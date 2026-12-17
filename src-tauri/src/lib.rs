@@ -3,6 +3,7 @@ mod capture;
 mod claude;
 mod clipboard;
 mod codex;
+mod dxgi;
 mod engine;
 #[cfg(test)]
 mod eval;
@@ -315,7 +316,10 @@ fn overlay_up(app: AppHandle, overlays: tauri::State<Overlays>) {
 }
 
 #[tauri::command]
-fn overlay_ready(window: WebviewWindow, overlays: tauri::State<Overlays>) {
+fn overlay_ready(window: WebviewWindow, overlays: tauri::State<Overlays>, timing: Option<String>) {
+    if let Some(timing) = timing {
+        logger::log(&format!("{} painted: {timing}", window.label()));
+    }
     overlays.ready(&window);
 }
 
@@ -576,6 +580,7 @@ pub fn run() {
             build_tray(&handle)?;
             handle.state::<Popups>().ensure_spare(&handle);
             handle.state::<Overlays>().prepare(&handle);
+            dxgi::warm_up();
             register_shortcuts(&handle);
             handle.state::<Engine>().warm_up();
             start_hotkey(&handle, interval);

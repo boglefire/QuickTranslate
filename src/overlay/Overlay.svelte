@@ -92,16 +92,27 @@
       dragging = false;
       shared = null;
       local = false;
+      const t0 = performance.now();
       shots = event.payload.shots;
       // Show the window only once the picture is decoded and painted, so it
       // never flashes black.
       await tick();
+      const t1 = performance.now();
       try {
         await Promise.all(shotImages.slice(0, shots.length).map((image) => image?.decode()));
       } catch {
         // Show anyway: a missing picture is better than no selection.
       }
-      requestAnimationFrame(() => requestAnimationFrame(() => invoke("overlay_ready")));
+      const t2 = performance.now();
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          const t3 = performance.now();
+          const ms = (a: number, b: number) => Math.round(b - a);
+          invoke("overlay_ready", {
+            timing: `dom ${ms(t0, t1)} decode ${ms(t1, t2)} frames ${ms(t2, t3)} ms`,
+          });
+        }),
+      );
     });
     win.listen<{ rect: Rect | null; here: boolean }>("qt://overlay-drag", (event) => {
       dragging = true;

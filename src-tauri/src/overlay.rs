@@ -65,8 +65,11 @@ struct Strip {
     jpeg: Arc<Vec<u8>>,
 }
 
+/// A monitor's picture and the strips the overlay shows of it.
+type Frozen = (Arc<capture::Rgba>, Vec<Strip>);
+
 /// Strips per monitor picture: encoding a 4K JPEG whole takes over 100 ms.
-const STRIPS: u32 = 4;
+const STRIPS: u32 = 8;
 
 #[derive(Clone, serde::Serialize)]
 struct Reset {
@@ -133,17 +136,24 @@ impl Overlays {
         // Translation popups stay out of the picture, as out of a capture.
         let popups = app.state::<Popups>();
         popups.exclude_from_capture(app, true);
-        let grabs: Vec<Result<(capture::Rgba, Vec<Strip>), String>> = std::thread::scope(|scope| {
+        // Desktop duplication first (fast); GDI for any monitor it misses.
+        let duplicated = crate::dxgi::grab_monitors(&rects);
+        let dup_ms = started.elapsed().as_millis();
+        let grabs: Vec<Result<Frozen, String>> = std::thread::scope(|scope| {
             let handles: Vec<_> = rects
                 .iter()
-                .map(|&rect| {
+                .zip(duplicated)
+                .map(|(&rect, duplicated)| {
                     scope.spawn(move || {
                         let t0 = Instant::now();
-                        let image = capture::grab(rect)?;
+                        let (image, how) = match duplicated {
+                            Some(image) => (image, "duplicated"),
+                            None => (Arc::new(capture::grab(rect)?), "GDI"),
+                        };
                         let t1 = t0.elapsed().as_millis();
                         let strips = encode_strips(&image)?;
                         logger::log(&format!(
-                            "monitor at ({},{}) grabbed in {t1}ms, jpeg {} KB in {}ms",
+                            "monitor at ({},{}) {how} in {dup_ms}+{t1}ms, jpeg {} KB in {}ms",
                             rect.x,
                             rect.y,
                             strips.iter().map(|s| s.jpeg.len()).sum::<usize>() / 1024,
@@ -165,7 +175,7 @@ impl Overlays {
                 Ok((image, strips)) => stills.push(Still {
                     label: label.clone(),
                     rect: *rect,
-                    image: Arc::new(image),
+                    image,
                     strips,
                 }),
                 Err(err) => logger::log(&format!("screen freeze failed on {label}: {err}")),
