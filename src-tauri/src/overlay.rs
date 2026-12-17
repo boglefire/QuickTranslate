@@ -158,16 +158,13 @@ impl Overlays {
                             Some(image) => (image, "duplicated"),
                             None => (Arc::new(capture::grab(rect)?), "GDI"),
                         };
-                        let t1 = t0.elapsed().as_millis();
-                        let strips = encode_strips(&image)?;
                         logger::log(&format!(
-                            "monitor at ({},{}) {how} in {dup_ms}+{t1}ms, jpeg {} KB in {}ms",
+                            "monitor at ({},{}) {how} in {dup_ms}+{}ms",
                             rect.x,
                             rect.y,
-                            strips.iter().map(|s| s.jpeg.len()).sum::<usize>() / 1024,
-                            t0.elapsed().as_millis() - t1
+                            t0.elapsed().as_millis()
                         ));
-                        Ok((image, strips))
+                        Ok((image, Vec::new()))
                     })
                 })
                 .collect();
@@ -225,23 +222,18 @@ impl Overlays {
             rects.len(),
             started.elapsed().as_millis()
         ));
-        let layouts: Vec<(String, Vec<(u32, u32)>)> = self
-            .frozen
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|s| {
-                (
-                    s.label.clone(),
-                    s.strips.iter().map(|p| (p.top, p.rows)).collect(),
-                )
-            })
-            .collect();
         for (label, rect) in labels.iter().zip(&rects) {
             let Some(window) = app.get_webview_window(label) else {
                 continue;
             };
-            let Some((_, strips)) = layouts.iter().find(|(l, _)| l == label) else {
+            let image = self
+                .frozen
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|s| &s.label == label)
+                .map(|s| s.image.clone());
+            let Some(image) = image else {
                 crate::win::hide(&window);
                 continue;
             };
@@ -252,25 +244,21 @@ impl Overlays {
                 rect.width as u32,
                 rect.height as u32,
             ));
-            let total = rect.height.max(1) as f64;
-            let reset = Reset {
-                shots: strips
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (top, rows))| ShotStrip {
-                        url: format!("{SHOT_ORIGIN}/{label}/{i}?n={session}"),
-                        top: *top as f64 / total,
-                        height: *rows as f64 / total,
-                    })
-                    .collect(),
-            };
             // Shown but cloaked: it draws the new picture off screen and is
             // revealed only once every monitor's is painted, so nothing stale
             // or half-drawn ever flashes.
             crate::win::set_cloaked(&window, true);
             crate::win::show_no_activate(&window);
             self.painting.lock().unwrap().insert(label.clone());
-            let _ = window.emit_to(label.as_str(), RESET_EVENT, reset);
+            // The raw pixels go to the page through shared memory (no
+            // encoding or decoding); JPEG strips are the fallback.
+            let posted = post_picture(&window, image.clone(), session);
+            if let Err(err) = posted {
+                logger::log(&format!(
+                    "shared picture failed on {label}: {err}; using JPEG"
+                ));
+                self.send_strips(&window, label, *rect, &image, session);
+            }
         }
         // Reveal anyway if a page never reports back.
         let handle = app.clone();
@@ -292,6 +280,46 @@ impl Overlays {
                 crate::win::hide(&window);
             }
         }
+    }
+
+    /// Fallback: send the picture as JPEG strips the page loads by URL.
+    fn send_strips(
+        &self,
+        window: &WebviewWindow,
+        label: &str,
+        rect: Region,
+        image: &capture::Rgba,
+        session: u64,
+    ) {
+        let strips = match encode_strips(image) {
+            Ok(strips) => strips,
+            Err(err) => {
+                logger::log(&format!("still picture encode failed: {err}"));
+                return;
+            }
+        };
+        let total = rect.height.max(1) as f64;
+        let reset = Reset {
+            shots: strips
+                .iter()
+                .enumerate()
+                .map(|(i, s)| ShotStrip {
+                    url: format!("{SHOT_ORIGIN}/{label}/{i}?n={session}"),
+                    top: s.top as f64 / total,
+                    height: s.rows as f64 / total,
+                })
+                .collect(),
+        };
+        if let Some(still) = self
+            .frozen
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|s| s.label == label)
+        {
+            still.strips = strips;
+        }
+        let _ = window.emit_to(label, RESET_EVENT, reset);
     }
 
     /// An overlay painted its still picture: show it (the one under the
@@ -584,6 +612,80 @@ pub fn serve_shot(
             .body(Vec::new())
             .unwrap_or_default(),
     }
+}
+
+/// Hand a monitor's picture to its overlay page through WebView2 shared
+/// memory; the page draws it on a canvas and releases the memory.
+#[cfg(windows)]
+fn post_picture(
+    window: &WebviewWindow,
+    image: Arc<capture::Rgba>,
+    session: u64,
+) -> Result<(), String> {
+    let (done, result) = std::sync::mpsc::channel();
+    window
+        .with_webview(move |webview| {
+            let _ = done.send(unsafe { post_shared(&webview, &image, session) });
+        })
+        .map_err(|e| e.to_string())?;
+    result
+        .recv_timeout(Duration::from_secs(1))
+        .map_err(|_| "no answer from the webview".to_string())?
+}
+
+#[cfg(windows)]
+unsafe fn post_shared(
+    webview: &tauri::webview::PlatformWebview,
+    image: &capture::Rgba,
+    session: u64,
+) -> Result<(), String> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE, ICoreWebView2_17, ICoreWebView2Environment12,
+    };
+    use windows_core_062::{Interface, PCWSTR};
+    let e = |err: windows_core_062::Error| err.to_string();
+    unsafe {
+        let environment: ICoreWebView2Environment12 = webview.environment().cast().map_err(e)?;
+        let buffer = environment
+            .CreateSharedBuffer(image.pixels.len() as u64)
+            .map_err(e)?;
+        let mut memory: *mut u8 = std::ptr::null_mut();
+        buffer.Buffer(&mut memory).map_err(e)?;
+        if memory.is_null() {
+            return Err("no shared memory".into());
+        }
+        std::ptr::copy_nonoverlapping(image.pixels.as_ptr(), memory, image.pixels.len());
+        let core: ICoreWebView2_17 = webview
+            .controller()
+            .CoreWebView2()
+            .map_err(e)?
+            .cast()
+            .map_err(e)?;
+        let json = format!(
+            r#"{{"session":{session},"width":{},"height":{}}}"#,
+            image.width, image.height
+        );
+        let wide: Vec<u16> = json.encode_utf16().chain(std::iter::once(0)).collect();
+        // Read-write: the page only reads, but a read-only buffer crashes the
+        // page process should anything write to it.
+        core.PostSharedBufferToScript(
+            &buffer,
+            COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_WRITE,
+            PCWSTR(wide.as_ptr()),
+        )
+        .map_err(e)?;
+        // Our reference goes; the memory lives until the page releases it.
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn post_picture(
+    _window: &WebviewWindow,
+    _image: Arc<capture::Rgba>,
+    _session: u64,
+) -> Result<(), String> {
+    Err("shared memory needs WebView2".into())
 }
 
 /// Encode a monitor picture as JPEG strips, one thread each.

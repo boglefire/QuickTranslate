@@ -20,6 +20,57 @@
   type Strip = { url: string; top: number; height: number };
   let shots = $state<Strip[]>([]);
   let shotImages: HTMLImageElement[] = $state([]);
+  // Or the raw pixels, drawn on this canvas (the usual way, no decoding).
+  let canvas: HTMLCanvasElement | undefined = $state();
+  let canvasShown = $state(false);
+
+  function resetSelection() {
+    start = null;
+    end = null;
+    dragging = false;
+    shared = null;
+    local = false;
+  }
+
+  function reportPainted(timing: string) {
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => invoke("overlay_ready", { timing })),
+    );
+  }
+
+  type SharedPicture = { session: number; width: number; height: number };
+  type SharedBufferEvent = Event & {
+    additionalData: SharedPicture;
+    getBuffer(): ArrayBuffer;
+  };
+  type WebView2 = {
+    addEventListener(type: "sharedbufferreceived", listener: (event: SharedBufferEvent) => void): void;
+    releaseBuffer(buffer: ArrayBuffer): void;
+  };
+
+  function drawShared(event: SharedBufferEvent) {
+    const webview = (window as unknown as { chrome?: { webview?: WebView2 } }).chrome?.webview;
+    const t0 = performance.now();
+    const { width, height } = event.additionalData;
+    const buffer = event.getBuffer();
+    resetSelection();
+    shots = [];
+    try {
+      if (canvas) {
+        canvas.width = width;
+        canvas.height = height;
+        canvas
+          .getContext("2d", { alpha: false })
+          ?.putImageData(new ImageData(new Uint8ClampedArray(buffer), width, height), 0, 0);
+        canvasShown = true;
+      }
+    } finally {
+      // Give the shared memory back at once: the canvas has its own copy.
+      webview?.releaseBuffer(buffer);
+    }
+    const t1 = performance.now();
+    reportPainted(`draw ${Math.round(t1 - t0)} ms`);
+  }
 
   const rect = $derived(
     start && end && local
@@ -86,12 +137,13 @@
 
   onMount(() => {
     const win = getCurrentWebviewWindow();
+    (window as unknown as { chrome?: { webview?: WebView2 } }).chrome?.webview?.addEventListener(
+      "sharedbufferreceived",
+      drawShared,
+    );
     win.listen<{ shots: Strip[] }>("qt://overlay-reset", async (event) => {
-      start = null;
-      end = null;
-      dragging = false;
-      shared = null;
-      local = false;
+      resetSelection();
+      canvasShown = false;
       const t0 = performance.now();
       shots = event.payload.shots;
       // Show the window only once the picture is decoded and painted, so it
@@ -104,23 +156,18 @@
         // Show anyway: a missing picture is better than no selection.
       }
       const t2 = performance.now();
-      requestAnimationFrame(() =>
-        requestAnimationFrame(() => {
-          const t3 = performance.now();
-          const ms = (a: number, b: number) => Math.round(b - a);
-          invoke("overlay_ready", {
-            timing: `dom ${ms(t0, t1)} decode ${ms(t1, t2)} frames ${ms(t2, t3)} ms`,
-          });
-        }),
-      );
+      const ms = (a: number, b: number) => Math.round(b - a);
+      reportPainted(`jpeg dom ${ms(t0, t1)} decode ${ms(t1, t2)} ms`);
     });
     win.listen("qt://overlay-clear", () => {
-      start = null;
-      end = null;
-      dragging = false;
-      shared = null;
-      local = false;
+      resetSelection();
       shots = [];
+      canvasShown = false;
+      // Free the canvas's picture (tens of MB).
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     });
     win.listen<{ rect: Rect | null; here: boolean }>("qt://overlay-drag", (event) => {
       dragging = true;
@@ -136,6 +183,8 @@
   onkeydown={onKey}
   onresize={() => (viewport = { width: window.innerWidth, height: window.innerHeight })}
 />
+
+<canvas class="still" class:hidden={!canvasShown} bind:this={canvas}></canvas>
 
 {#each shots as strip, i (strip.url)}
   <img
@@ -188,6 +237,19 @@
     margin: 0;
     background: #000;
     overflow: hidden;
+  }
+
+  .still {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    display: block;
+    pointer-events: none;
+  }
+
+  .still.hidden {
+    display: none;
   }
 
   .shot {

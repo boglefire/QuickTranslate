@@ -88,7 +88,32 @@ pub fn shortcuts_pause(app: AppHandle, keys: tauri::State<Shortcuts>, paused: bo
     }
 }
 
+/// Bumped whenever the picker opens, so a pending close of an older hide
+/// leaves a reopened picker alone.
+static PICKER_SHOWN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// A hidden picker reopens at once; after this long unused it is closed to
+/// give its memory back (its model list is large).
+const PICKER_KEEP: std::time::Duration = std::time::Duration::from_secs(180);
+
+fn hide_picker(window: &tauri::WebviewWindow) {
+    crate::win::hide(window);
+    let shown = PICKER_SHOWN.load(std::sync::atomic::Ordering::SeqCst);
+    let window = window.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(PICKER_KEEP);
+        if PICKER_SHOWN.load(std::sync::atomic::Ordering::SeqCst) == shown
+            && !window.is_visible().unwrap_or(true)
+        {
+            logger::log("model picker closed after idle");
+            let _ = window.destroy();
+        }
+    });
+}
+
 fn open_window(app: &AppHandle, label: &str, title: &str, size: (f64, f64)) {
+    if label == PICKER {
+        PICKER_SHOWN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     if let Some(window) = app.get_webview_window(label) {
         if label == PICKER {
             // The page switches to the new slot while still see-through, then
@@ -123,7 +148,7 @@ fn open_window(app: &AppHandle, label: &str, title: &str, size: (f64, f64)) {
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        crate::win::hide(&handle);
+                        hide_picker(&handle);
                     }
                 });
             }
@@ -464,7 +489,7 @@ pub fn picker_choose(app: AppHandle, slot: tauri::State<PickerSlot>, id: String)
     let to = target.clone().unwrap_or_else(|| SETTINGS.to_string());
     let _ = app.emit_to(to.as_str(), "qt://model-picked", Picked { slot, id });
     if let Some(window) = app.get_webview_window(PICKER) {
-        crate::win::hide(&window);
+        hide_picker(&window);
     }
     if target.is_none()
         && let Some(window) = app.get_webview_window(SETTINGS)
