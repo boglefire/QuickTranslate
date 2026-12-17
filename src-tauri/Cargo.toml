@@ -22,7 +22,7 @@ base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.13", features = ["stream", "json", "http2"] }
-tokio = { version = "1", features = ["time", "sync", "macros", "rt", "process", "io-util"] }
+tokio = { version = "1", features = ["time", "sync", "macros", "rt", "rt-multi-thread", "process", "io-util"] }
 tokio-util = "0.7"
 futures-util = "0.3"
 arboard = "3"
@@ -45,6 +45,7 @@ windows = { version = "0.61", features = [
   "Win32_Security_Cryptography",
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
+  "Win32_System_ProcessStatus",
   "Win32_System_Registry",
   "Win32_System_Threading",
   "Win32_UI_Input_KeyboardAndMouse",

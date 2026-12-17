@@ -17,6 +17,9 @@ struct Request {
 
 static WORKER: OnceLock<Mutex<Sender<Request>>> = OnceLock::new();
 
+/// How long the desktop copies are kept after a capture.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Start the capture thread and open the duplications ahead of the first use.
 pub fn warm_up() {
     let _ = worker();
@@ -42,14 +45,31 @@ fn worker() -> &'static Mutex<Sender<Request>> {
     WORKER.get_or_init(|| {
         let (sender, requests) = channel::<Request>();
         std::thread::spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError;
             let mut outputs = imp::Outputs::open();
-            for request in requests {
-                let images = request
-                    .rects
-                    .iter()
-                    .map(|rect| outputs.grab(*rect))
-                    .collect();
-                let _ = request.reply.send(images);
+            let mut used = false;
+            loop {
+                match requests.recv_timeout(IDLE) {
+                    Ok(request) => {
+                        let images = request
+                            .rects
+                            .iter()
+                            .map(|rect| outputs.grab(*rect))
+                            .collect();
+                        let _ = request.reply.send(images);
+                        used = true;
+                    }
+                    // Idle: give back the kept desktop copies (~33 MB a
+                    // monitor, which the driver keeps even once released) by
+                    // opening the duplications afresh, without copies.
+                    Err(RecvTimeoutError::Timeout) if used => {
+                        drop(std::mem::replace(&mut outputs, imp::Outputs::empty()));
+                        outputs = imp::Outputs::open();
+                        used = false;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
             }
         });
         Mutex::new(sender)
@@ -81,9 +101,9 @@ mod imp {
         context: ID3D11DeviceContext,
         device: ID3D11Device,
         duplication: IDXGIOutputDuplication,
-        staging: Option<ID3D11Texture2D>,
-        /// The last picture: still the screen while no new frame came.
-        last: Option<Arc<Rgba>>,
+        /// The last desktop image, in a CPU-readable texture reused for every
+        /// capture: still the screen while no new frame came.
+        cache: Option<ID3D11Texture2D>,
     }
 
     pub struct Outputs {
@@ -91,6 +111,10 @@ mod imp {
     }
 
     impl Outputs {
+        pub fn empty() -> Self {
+            Self { list: Vec::new() }
+        }
+
         pub fn open() -> Self {
             let started = std::time::Instant::now();
             let list = match open_all() {
@@ -184,8 +208,7 @@ mod imp {
                         context: context.clone(),
                         device: device.clone(),
                         duplication,
-                        staging: None,
-                        last: None,
+                        cache: None,
                     });
                 }
             }
@@ -200,29 +223,25 @@ mod imp {
                 let mut resource: Option<IDXGIResource> = None;
                 // No wait when a picture is kept: no new frame means the
                 // screen is unchanged. The first frame always comes at once.
-                let wait = if self.last.is_some() { 0 } else { 200 };
+                let wait = if self.cache.is_some() { 0 } else { 200 };
                 match self
                     .duplication
                     .AcquireNextFrame(wait, &mut info, &mut resource)
                 {
-                    Ok(()) => {}
-                    Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                        if let Some(last) = &self.last {
-                            return Ok(last.clone());
-                        }
-                        return Err("no first frame".into());
+                    Ok(()) => {
+                        let kept = self.keep(resource);
+                        let _ = self.duplication.ReleaseFrame();
+                        kept?;
                     }
+                    Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT && self.cache.is_some() => {}
                     Err(err) => return Err(err.to_string()),
                 }
-                let copied = self.copy(resource);
-                let _ = self.duplication.ReleaseFrame();
-                let image = Arc::new(copied?);
-                self.last = Some(image.clone());
-                Ok(image)
+                Ok(Arc::new(self.read()?))
             }
         }
 
-        unsafe fn copy(&mut self, resource: Option<IDXGIResource>) -> Result<Rgba, String> {
+        /// Copy the new desktop image into the readable cache texture.
+        unsafe fn keep(&mut self, resource: Option<IDXGIResource>) -> Result<(), String> {
             let e = |err: windows::core::Error| err.to_string();
             unsafe {
                 let texture: ID3D11Texture2D =
@@ -232,13 +251,13 @@ mod imp {
                 if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
                     return Err(format!("desktop format {:?}", desc.Format));
                 }
-                let reusable = self.staging.as_ref().is_some_and(|s| {
+                let fits = self.cache.as_ref().is_some_and(|c| {
                     let mut d = D3D11_TEXTURE2D_DESC::default();
-                    s.GetDesc(&mut d);
+                    c.GetDesc(&mut d);
                     d.Width == desc.Width && d.Height == desc.Height
                 });
-                if !reusable {
-                    let staging_desc = D3D11_TEXTURE2D_DESC {
+                if !fits {
+                    let cache_desc = D3D11_TEXTURE2D_DESC {
                         Width: desc.Width,
                         Height: desc.Height,
                         MipLevels: 1,
@@ -250,14 +269,25 @@ mod imp {
                         CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
                         MiscFlags: 0,
                     };
-                    let mut staging = None;
+                    let mut cache = None;
                     self.device
-                        .CreateTexture2D(&staging_desc, None, Some(&mut staging))
+                        .CreateTexture2D(&cache_desc, None, Some(&mut cache))
                         .map_err(e)?;
-                    self.staging = staging;
+                    self.cache = cache;
                 }
-                let staging = self.staging.clone().ok_or("no staging texture")?;
-                self.context.CopyResource(&staging, &texture);
+                let cache = self.cache.as_ref().ok_or("no cache texture")?;
+                self.context.CopyResource(cache, &texture);
+                Ok(())
+            }
+        }
+
+        /// Read the cached desktop image back as RGBA.
+        unsafe fn read(&mut self) -> Result<Rgba, String> {
+            let e = |err: windows::core::Error| err.to_string();
+            unsafe {
+                let staging = self.cache.clone().ok_or("no desktop image yet")?;
+                let mut desc = D3D11_TEXTURE2D_DESC::default();
+                staging.GetDesc(&mut desc);
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
                 self.context
                     .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
@@ -305,6 +335,10 @@ mod imp {
     pub struct Outputs;
 
     impl Outputs {
+        pub fn empty() -> Self {
+            Self
+        }
+
         pub fn open() -> Self {
             Self
         }

@@ -34,6 +34,35 @@ static ESC_ARMED: AtomicBool = AtomicBool::new(false);
 /// keyboard focus is (the overlay may not have managed to take it).
 static SELECTING: AtomicBool = AtomicBool::new(false);
 
+/// The hook thread, to ask it to add or remove the mouse hook.
+static HOOK_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const WM_MOUSE_HOOK_ON: u32 = 0x8000 + 1; // WM_APP + 1
+const WM_MOUSE_HOOK_OFF: u32 = 0x8000 + 2;
+
+/// The mouse hook sees every mouse move on the system, so it is in place only
+/// while a popup is on screen (clicks then close unpinned popups and hand Esc
+/// back to the apps).
+pub fn watch_mouse(on: bool) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
+        let thread = HOOK_THREAD.load(Ordering::SeqCst);
+        if thread != 0 {
+            let message = if on {
+                WM_MOUSE_HOOK_ON
+            } else {
+                WM_MOUSE_HOOK_OFF
+            };
+            unsafe {
+                let _ = PostThreadMessageW(thread, message, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = on;
+}
+
 pub fn set_selecting(on: bool) {
     SELECTING.store(on, Ordering::SeqCst);
 }
@@ -82,16 +111,37 @@ unsafe fn run_hook_loop() {
         crate::logger::log(&format!("keyboard hook failed: {err}"));
         return;
     }
+    HOOK_THREAD.store(
+        unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
+        Ordering::SeqCst,
+    );
     // Clicks outside an unpinned popup close it; popups never take focus, so
-    // there is no focus loss to watch instead.
-    if let Err(err) = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0) } {
-        crate::logger::log(&format!("mouse hook failed: {err}"));
-    }
+    // there is no focus loss to watch instead. Hooked only while needed.
+    let mut mouse: Option<windows::Win32::UI::WindowsAndMessaging::HHOOK> = None;
     let mut msg = MSG::default();
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
-        unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        match msg.message {
+            WM_MOUSE_HOOK_ON if mouse.is_none() => {
+                match unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0) } {
+                    Ok(hook) => {
+                        mouse = Some(hook);
+                        crate::logger::log("mouse hook on");
+                    }
+                    Err(err) => crate::logger::log(&format!("mouse hook failed: {err}")),
+                }
+            }
+            WM_MOUSE_HOOK_OFF => {
+                if let Some(hook) = mouse.take() {
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::UnhookWindowsHookEx(hook);
+                    }
+                    crate::logger::log("mouse hook off");
+                }
+            }
+            _ => unsafe {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            },
         }
     }
 }

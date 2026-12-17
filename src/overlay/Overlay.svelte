@@ -114,6 +114,14 @@
         }),
       );
     });
+    win.listen("qt://overlay-clear", () => {
+      start = null;
+      end = null;
+      dragging = false;
+      shared = null;
+      local = false;
+      shots = [];
+    });
     win.listen<{ rect: Rect | null; here: boolean }>("qt://overlay-drag", (event) => {
       dragging = true;
       shared = event.payload.rect;

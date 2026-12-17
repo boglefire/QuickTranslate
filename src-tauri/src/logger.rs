@@ -5,6 +5,27 @@ use std::sync::Mutex;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// This process's private memory in MB (diagnostics).
+#[cfg(windows)]
+pub fn private_mb() -> u64 {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+    unsafe {
+        let _ = GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            &mut counters as *mut _ as *mut _,
+            std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        );
+    }
+    (counters.PrivateUsage / (1024 * 1024)) as u64
+}
+
+#[cfg(not(windows))]
+pub fn private_mb() -> u64 {
+    0
+}
+
 pub fn log(message: &str) {
     let _guard = LOCK.lock();
     let path = crate::settings::data_dir().join("quicktranslate2.log");

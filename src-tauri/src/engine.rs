@@ -553,7 +553,8 @@ async fn run_job(
                 if settings.auto_copy {
                     copy_text(output.trim());
                 }
-                app.state::<crate::history::History>().record(
+                crate::history::History::record(
+                    app,
                     input,
                     target,
                     &shown_model,

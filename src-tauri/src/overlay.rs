@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const RESET_EVENT: &str = "qt://overlay-reset";
+const CLEAR_EVENT: &str = "qt://overlay-clear";
 /// Where the overlays load their still pictures (the `qtshot` scheme).
 pub const SHOT_ORIGIN: &str = "http://qtshot.localhost";
 /// The selection rectangle in the receiving overlay's CSS pixels (or null).
@@ -110,7 +111,10 @@ impl Overlays {
         self.prepare(app);
         *self.drag_start.lock().unwrap() = None;
         let session = self.session.fetch_add(1, Ordering::SeqCst) + 1;
-        logger::log("region selection requested");
+        logger::log(&format!(
+            "region selection requested ({} MB)",
+            logger::private_mb()
+        ));
         *self.previous_focus.lock().unwrap() = crate::win::foreground();
         crate::hotkey::set_selecting(true);
         let app = app.clone();
@@ -137,7 +141,11 @@ impl Overlays {
         let popups = app.state::<Popups>();
         popups.exclude_from_capture(app, true);
         // Desktop duplication first (fast); GDI for any monitor it misses.
-        let duplicated = crate::dxgi::grab_monitors(&rects);
+        let duplicated = if std::env::var("QT_NO_DXGI").is_ok() {
+            vec![None; rects.len()]
+        } else {
+            crate::dxgi::grab_monitors(&rects)
+        };
         let dup_ms = started.elapsed().as_millis();
         let grabs: Vec<Result<Frozen, String>> = std::thread::scope(|scope| {
             let handles: Vec<_> = rects
@@ -344,6 +352,8 @@ impl Overlays {
             if let Some(window) = app.get_webview_window(label) {
                 crate::win::hide(&window);
                 crate::win::set_cloaked(&window, false);
+                // Let the page drop its still picture (tens of MB decoded).
+                let _ = window.emit_to(label.as_str(), CLEAR_EVENT, ());
             }
         }
         self.painting.lock().unwrap().clear();
@@ -359,6 +369,7 @@ impl Overlays {
         self.session.fetch_add(1, Ordering::SeqCst);
         *self.drag_start.lock().unwrap() = None;
         self.frozen.lock().unwrap().clear();
+        logger::log(&format!("overlays hidden ({} MB)", logger::private_mb()));
     }
 
     /// The mouse went down on an overlay, at CSS point (x, y) of that window.

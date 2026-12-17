@@ -212,6 +212,8 @@ impl Popups {
         if let Some(window) = app.get_webview_window(&label) {
             crate::win::show_no_activate(&window);
         }
+        crate::logger::log(&format!("job={job} popup shown ({label})"));
+        crate::hotkey::watch_mouse(true);
         *self.last_shown.lock().unwrap() = Some(label.clone());
         crate::hotkey::arm_escape();
         Ok(label)
@@ -303,6 +305,10 @@ impl Popups {
             crate::win::hide(&window);
         }
         self.emit(app, label);
+        if !self.slots.lock().unwrap().iter().any(|s| s.visible) {
+            crate::hotkey::watch_mouse(false);
+            crate::hotkey::disarm_escape();
+        }
     }
 
     /// Esc pressed while the newest popup had not been clicked away from.

@@ -13,6 +13,8 @@ const KEEP_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES: usize = 500;
 /// Larger captures are kept without the picture (text and result only).
 const MAX_IMAGE_B64: usize = 6 * 1024 * 1024;
+/// Longest side of a history thumbnail, in pixels.
+const THUMB_SIZE: u32 = 240;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedImage {
@@ -53,8 +55,9 @@ impl Entry {
     }
 }
 
-/// One line of the history list.
-#[derive(Serialize)]
+/// One line of the history list. Each entry keeps one of these in a small
+/// file of its own beside the full entry, so the list never reads pictures.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Summary {
     id: u64,
     at_ms: u64,
@@ -63,13 +66,16 @@ pub struct Summary {
     text: String,
     model: String,
     effort: Option<String>,
-    /// data: URL of the captured picture, for the thumbnail.
+    /// data: URL of a small copy of the captured picture.
     thumb: Option<String>,
 }
 
+/// The history keeps one encrypted file per translation (and a small one
+/// with its list line), so recording one writes only that translation, off
+/// the translation's own path, and nothing large stays in memory.
 #[derive(Default)]
 pub struct History {
-    entries: Mutex<Option<Vec<Entry>>>,
+    index: Mutex<Option<Vec<Summary>>>,
 }
 
 fn now_ms() -> u64 {
@@ -79,62 +85,123 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn path() -> PathBuf {
+fn dir() -> PathBuf {
+    crate::settings::data_dir().join("history")
+}
+
+fn entry_path(id: u64) -> PathBuf {
+    dir().join(format!("{id}.entry"))
+}
+
+fn summary_path(id: u64) -> PathBuf {
+    dir().join(format!("{id}.line"))
+}
+
+/// The single-file history of earlier versions.
+fn legacy_path() -> PathBuf {
     crate::settings::data_dir().join("history.dat")
 }
 
-fn prune(entries: &mut Vec<Entry>) {
+fn write_sealed(path: &PathBuf, value: &impl Serialize) -> Result<(), String> {
+    let plain = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    let sealed = protect(&plain)?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, sealed).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+}
+
+fn read_sealed<T: for<'de> Deserialize<'de>>(path: &PathBuf) -> Result<T, String> {
+    let sealed = std::fs::read(path).map_err(|e| e.to_string())?;
+    let plain = unprotect(&sealed)?;
+    serde_json::from_slice(&plain).map_err(|e| e.to_string())
+}
+
+fn remove(id: u64) {
+    let _ = std::fs::remove_file(entry_path(id));
+    let _ = std::fs::remove_file(summary_path(id));
+}
+
+/// Drop what is older than a day or past the most kept, files included.
+fn prune(index: &mut Vec<Summary>) {
     let cutoff = now_ms().saturating_sub(KEEP_MS);
-    entries.retain(|e| e.at_ms >= cutoff);
-    if entries.len() > MAX_ENTRIES {
-        let drop = entries.len() - MAX_ENTRIES;
-        entries.drain(..drop);
+    let excess = index.len().saturating_sub(MAX_ENTRIES);
+    let mut position = 0;
+    index.retain(|s| {
+        position += 1;
+        let keep = s.at_ms >= cutoff && position > excess;
+        if !keep {
+            remove(s.id);
+        }
+        keep
+    });
+}
+
+fn summary_of(entry: &Entry) -> Summary {
+    Summary {
+        id: entry.id,
+        at_ms: entry.at_ms,
+        image: entry.image.is_some() || entry.image_dropped,
+        source: first_line(entry.source.as_deref().unwrap_or_default()),
+        text: first_line(&entry.text),
+        model: entry.model.clone(),
+        effort: entry.effort.clone(),
+        thumb: entry.image.as_ref().and_then(thumbnail),
     }
 }
 
-fn load() -> Vec<Entry> {
-    let Ok(sealed) = std::fs::read(path()) else {
-        return Vec::new();
-    };
-    match unprotect(&sealed)
-        .and_then(|plain| serde_json::from_slice::<Vec<Entry>>(&plain).map_err(|e| e.to_string()))
-    {
-        Ok(mut entries) => {
-            prune(&mut entries);
-            entries
-        }
-        Err(err) => {
-            logger::log(&format!("history unreadable, starting empty: {err}"));
-            Vec::new()
-        }
+/// Read the list lines; on first run, split the old single file.
+fn load() -> Vec<Summary> {
+    let _ = std::fs::create_dir_all(dir());
+    if legacy_path().exists() {
+        migrate();
     }
+    let mut index: Vec<Summary> = std::fs::read_dir(dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|f| f.path().extension().is_some_and(|e| e == "line"))
+        .filter_map(|f| match read_sealed::<Summary>(&f.path()) {
+            Ok(summary) => Some(summary),
+            Err(err) => {
+                logger::log(&format!("history line unreadable, dropped: {err}"));
+                let _ = std::fs::remove_file(f.path());
+                None
+            }
+        })
+        .collect();
+    index.sort_by_key(|s| s.id);
+    prune(&mut index);
+    index
 }
 
-fn save(entries: &[Entry]) {
-    let result = serde_json::to_vec(entries)
-        .map_err(|e| e.to_string())
-        .and_then(|plain| protect(&plain))
-        .and_then(|sealed| {
-            let path = path();
-            let tmp = path.with_extension("tmp");
-            std::fs::write(&tmp, sealed).map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
-        });
-    if let Err(err) = result {
-        logger::log(&format!("history save failed: {err}"));
+fn migrate() {
+    let old: Result<Vec<Entry>, String> = read_sealed(&legacy_path());
+    match old {
+        Ok(entries) => {
+            let cutoff = now_ms().saturating_sub(KEEP_MS);
+            for entry in entries.iter().filter(|e| e.at_ms >= cutoff) {
+                let _ = write_sealed(&entry_path(entry.id), entry);
+                let _ = write_sealed(&summary_path(entry.id), &summary_of(entry));
+            }
+            logger::log(&format!("history split into {} files", entries.len()));
+        }
+        Err(err) => logger::log(&format!("old history unreadable, dropped: {err}")),
     }
+    let _ = std::fs::remove_file(legacy_path());
 }
 
 impl History {
-    fn with<R>(&self, f: impl FnOnce(&mut Vec<Entry>) -> R) -> R {
-        let mut guard = self.entries.lock().unwrap();
-        let entries = guard.get_or_insert_with(load);
-        prune(entries);
-        f(entries)
+    fn with<R>(&self, f: impl FnOnce(&mut Vec<Summary>) -> R) -> R {
+        let mut guard = self.index.lock().unwrap();
+        let index = guard.get_or_insert_with(load);
+        prune(index);
+        f(index)
     }
 
+    /// Keep a finished translation. Writing (encryption, a thumbnail) runs
+    /// on its own thread: the translation never waits for it.
     pub fn record(
-        &self,
+        app: &tauri::AppHandle,
         input: &Input,
         target: &str,
         model: &str,
@@ -158,56 +225,117 @@ impl History {
             ),
             Input::Image(_) => (None, None, true),
         };
-        self.with(|entries| {
-            let id = entries.last().map_or(1, |e| e.id + 1);
-            entries.push(Entry {
-                id,
-                at_ms: now_ms(),
-                target: target.to_string(),
-                model: model.to_string(),
-                effort,
-                source,
-                image,
-                image_dropped,
-                text: text.to_string(),
+        let mut entry = Entry {
+            id: 0,
+            at_ms: now_ms(),
+            target: target.to_string(),
+            model: model.to_string(),
+            effort,
+            source,
+            image,
+            image_dropped,
+            text: text.to_string(),
+        };
+        let app = app.clone();
+        std::thread::spawn(move || {
+            use tauri::Manager;
+            app.state::<History>().with(|index| {
+                entry.id = index.last().map_or(1, |s| s.id + 1).max(entry.at_ms);
+                let summary = summary_of(&entry);
+                let written = write_sealed(&entry_path(entry.id), &entry)
+                    .and_then(|()| write_sealed(&summary_path(entry.id), &summary));
+                match written {
+                    Ok(()) => index.push(summary),
+                    Err(err) => {
+                        remove(entry.id);
+                        logger::log(&format!("history save failed: {err}"));
+                    }
+                }
             });
-            save(entries);
         });
     }
 
     pub fn list(&self) -> Vec<Summary> {
-        self.with(|entries| {
-            entries
-                .iter()
-                .rev()
-                .map(|e| Summary {
-                    id: e.id,
-                    at_ms: e.at_ms,
-                    image: e.image.is_some() || e.image_dropped,
-                    source: first_line(e.source.as_deref().unwrap_or_default()),
-                    text: first_line(&e.text),
-                    model: e.model.clone(),
-                    effort: e.effort.clone(),
-                    thumb: e
-                        .image
-                        .as_ref()
-                        .map(|i| format!("data:image/png;base64,{}", i.base64)),
-                })
-                .collect()
-        })
+        self.with(|index| index.iter().rev().cloned().collect())
     }
 
     pub fn get(&self, id: u64) -> Option<Entry> {
-        self.with(|entries| entries.iter().find(|e| e.id == id).cloned())
+        self.with(|index| {
+            if !index.iter().any(|s| s.id == id) {
+                return None;
+            }
+            read_sealed(&entry_path(id))
+                .map_err(|err| logger::log(&format!("history entry unreadable: {err}")))
+                .ok()
+        })
     }
 
     pub fn clear(&self) {
-        self.with(|entries| {
-            entries.clear();
-            save(entries);
+        self.with(|index| {
+            for summary in index.drain(..) {
+                remove(summary.id);
+            }
         });
         logger::log("history cleared");
     }
+}
+
+/// A small PNG of the captured picture for the list, as a data: URL.
+fn thumbnail(image: &SavedImage) -> Option<String> {
+    use base64::Engine as _;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&image.base64)
+        .ok()?;
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()];
+    let frame = reader.next_frame(&mut buffer).ok()?;
+    let channels = match frame.color_type {
+        png::ColorType::Rgba => 4,
+        png::ColorType::Rgb => 3,
+        png::ColorType::GrayscaleAlpha => 2,
+        png::ColorType::Grayscale => 1,
+        png::ColorType::Indexed => return None,
+    };
+    let (w, h) = (frame.width, frame.height);
+    let scale = (THUMB_SIZE as f64 / w.max(h) as f64).min(1.0);
+    let (tw, th) = (
+        ((w as f64 * scale).round() as u32).max(1),
+        ((h as f64 * scale).round() as u32).max(1),
+    );
+    let mut pixels = Vec::with_capacity((tw * th * 4) as usize);
+    // Box filter: average the source pixels each thumbnail pixel covers.
+    for ty in 0..th {
+        let (y0, y1) = (ty * h / th, ((ty + 1) * h / th).max(ty * h / th + 1));
+        for tx in 0..tw {
+            let (x0, x1) = (tx * w / tw, ((tx + 1) * w / tw).max(tx * w / tw + 1));
+            let mut sum = [0u32; 4];
+            for y in y0..y1.min(h) {
+                for x in x0..x1.min(w) {
+                    let p = &buffer[((y * w + x) as usize) * channels..][..channels];
+                    let rgba = match channels {
+                        4 => [p[0], p[1], p[2], p[3]],
+                        3 => [p[0], p[1], p[2], 255],
+                        2 => [p[0], p[0], p[0], p[1]],
+                        _ => [p[0], p[0], p[0], 255],
+                    };
+                    for (s, v) in sum.iter_mut().zip(rgba) {
+                        *s += v as u32;
+                    }
+                }
+            }
+            let n = ((y1.min(h) - y0) * (x1.min(w) - x0)).max(1);
+            pixels.extend(sum.map(|s| (s / n) as u8));
+        }
+    }
+    let small = crate::capture::encode(&crate::capture::Rgba {
+        width: tw,
+        height: th,
+        pixels,
+    })
+    .ok()?;
+    Some(format!("data:image/png;base64,{}", small.base64))
 }
 
 fn first_line(text: &str) -> String {

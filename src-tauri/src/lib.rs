@@ -399,6 +399,7 @@ fn start_hotkey(app: &AppHandle, interval_ms: u64) {
                         });
                     }
                     hotkey::HotkeyEvent::DoubleCopy => {
+                        logger::log("hotkey double copy");
                         let captured = clipboard::capture_after_copy(Duration::from_millis(120));
                         deliver(&app, captured);
                     }
@@ -514,6 +515,17 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Network streaming needs only a couple of workers; the default would
+    // start one per CPU core (32 here) and keep them all for the app's life.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("qt-async")
+        .enable_all()
+        .build()
+        .expect("async runtime");
+    tauri::async_runtime::set(runtime.handle().clone());
+    // Lives as long as the app.
+    std::mem::forget(runtime);
     updater::wait_for_previous();
     let settings = settings::load();
     openrouter::set_routing(&settings.routing);
