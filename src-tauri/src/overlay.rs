@@ -26,6 +26,8 @@ pub struct Overlays {
     last_region: Mutex<Option<Region>>,
     /// Where the drag started, in physical virtual-desktop pixels.
     drag_start: Mutex<Option<(i32, i32)>>,
+    /// Overlays that currently show part of the selection.
+    drag_sent: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Overlays {
@@ -117,6 +119,7 @@ impl Overlays {
         }
         let start = to_physical(window, x, y);
         *self.drag_start.lock().unwrap() = Some(start);
+        self.drag_sent.lock().unwrap().clear();
         watch_release(window.app_handle().clone());
     }
 
@@ -143,6 +146,18 @@ impl Overlays {
                     "height": region.height as f64 / scale,
                 })
             });
+            // An overlay the selection is not on needs one null, not one per move.
+            let mut sent = self.drag_sent.lock().unwrap();
+            let was_inside = sent.contains(&label);
+            if !inside && !was_inside {
+                continue;
+            }
+            if inside {
+                sent.insert(label.clone());
+            } else {
+                sent.remove(&label);
+            }
+            drop(sent);
             let _ = window.emit_to(label.as_str(), DRAG_EVENT, rect);
         }
     }
@@ -207,7 +222,7 @@ fn watch_release(app: AppHandle) {
         let started = Instant::now();
         let mut shown: Option<(i32, i32)> = None;
         while started.elapsed() < Duration::from_secs(120) {
-            std::thread::sleep(Duration::from_millis(15));
+            std::thread::sleep(Duration::from_millis(8));
             if !overlays.active.load(Ordering::SeqCst) {
                 return;
             }

@@ -12,6 +12,7 @@
   // Sent by the app from the real cursor, for every monitor; preferred over
   // this page's own pointer points, which go wrong once the drag leaves it.
   let dragging = $state(false);
+  let viewport = $state({ width: window.innerWidth, height: window.innerHeight });
   let shared = $state<Rect | null>(null);
 
   const rect = $derived(
@@ -80,7 +81,10 @@
   });
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window
+  onkeydown={onKey}
+  onresize={() => (viewport = { width: window.innerWidth, height: window.innerHeight })}
+/>
 
 <main
   class="overlay"
@@ -90,14 +94,28 @@
   onpointerup={up}
   oncontextmenu={(event) => event.preventDefault()}
 >
+  <!-- The dim around the selection and its outline are full-screen layers
+       that only move and scale (transforms), so the GPU composites them
+       without repainting a 4K screen on every mouse move. -->
   {#if rect}
+    {@const W = viewport.width}
+    {@const H = viewport.height}
+    {@const right = rect.left + rect.width}
+    {@const bottom = rect.top + rect.height}
+    <div class="dim" style:transform="translate(0, {rect.top - H}px)"></div>
+    <div class="dim" style:transform="translate(0, {bottom}px)"></div>
     <div
-      class="selection"
-      style:left="{rect.left}px"
-      style:top="{rect.top}px"
-      style:width="{rect.width}px"
-      style:height="{rect.height}px"
+      class="dim"
+      style:transform="translate({rect.left - W}px, {rect.top}px) scale(1, {rect.height / H})"
     ></div>
+    <div
+      class="dim"
+      style:transform="translate({right}px, {rect.top}px) scale(1, {rect.height / H})"
+    ></div>
+    <div class="line h" style:transform="translate({rect.left}px, {rect.top - 1}px) scale({rect.width / W}, 1)"></div>
+    <div class="line h" style:transform="translate({rect.left}px, {bottom}px) scale({rect.width / W}, 1)"></div>
+    <div class="line v" style:transform="translate({rect.left - 1}px, {rect.top}px) scale(1, {rect.height / H})"></div>
+    <div class="line v" style:transform="translate({right}px, {rect.top}px) scale(1, {rect.height / H})"></div>
   {/if}
 </main>
 
@@ -110,21 +128,44 @@
   .overlay {
     position: fixed;
     inset: 0;
+    overflow: hidden;
     cursor: crosshair;
     background: rgba(0, 0, 0, 0.28);
     user-select: none;
   }
 
-  /* While dragging, the dim moves onto the selection's shadow so the region stays clear. */
+  /* While dragging, the dim comes from the four layers around the selection. */
   .overlay.selecting {
     background: transparent;
   }
 
-  .selection {
+  .dim,
+  .line {
     position: absolute;
-    /* Almost transparent rather than fully, so the area still takes the mouse. */
-    background: rgba(255, 255, 255, 0.01);
-    outline: 1px solid rgba(255, 255, 255, 0.9);
-    box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.28);
+    left: 0;
+    top: 0;
+    transform-origin: 0 0;
+    will-change: transform;
+    pointer-events: none;
+  }
+
+  .dim {
+    width: 100vw;
+    height: 100vh;
+    background: rgba(0, 0, 0, 0.28);
+  }
+
+  .line {
+    background: rgba(255, 255, 255, 0.9);
+  }
+
+  .line.h {
+    width: 100vw;
+    height: 1px;
+  }
+
+  .line.v {
+    width: 1px;
+    height: 100vh;
   }
 </style>
