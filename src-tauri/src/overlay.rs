@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const RESET_EVENT: &str = "qt://overlay-reset";
+/// The selection rectangle in the receiving overlay's CSS pixels (or null).
+pub const DRAG_EVENT: &str = "qt://overlay-drag";
 /// Drags smaller than this (physical px) are treated as a stray click.
 const MIN_SIZE: i32 = 6;
 
@@ -118,35 +120,53 @@ impl Overlays {
         watch_release(window.app_handle().clone());
     }
 
+    /// Send each overlay the part of the selection it shows, in its CSS pixels.
+    fn show_drag(&self, app: &AppHandle, start: (i32, i32), now: (i32, i32)) {
+        let region = Region::from_corners(start.0, start.1, now.0, now.1);
+        let labels = self.labels.lock().unwrap().clone();
+        for label in labels {
+            let Some(window) = app.get_webview_window(&label) else {
+                continue;
+            };
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let origin = window.outer_position().unwrap_or_default();
+            let size = window.outer_size().unwrap_or_default();
+            let inside = region.x < origin.x + size.width as i32
+                && region.x + region.width > origin.x
+                && region.y < origin.y + size.height as i32
+                && region.y + region.height > origin.y;
+            let rect = inside.then(|| {
+                serde_json::json!({
+                    "left": (region.x - origin.x) as f64 / scale,
+                    "top": (region.y - origin.y) as f64 / scale,
+                    "width": region.width as f64 / scale,
+                    "height": region.height as f64 / scale,
+                })
+            });
+            let _ = window.emit_to(label.as_str(), DRAG_EVENT, rect);
+        }
+    }
+
     /// The button came up but no overlay reported it (a drag that crossed to
     /// another monitor): finish at the real cursor position.
     fn release_without_event(&self, app: &AppHandle) {
         if self.drag_start.lock().unwrap().is_none() {
             return;
         }
-        // Take the label out first: drag_end locks `labels` again.
-        let first = self.labels.lock().unwrap().first().cloned();
-        if let Some(window) = first.and_then(|label| app.get_webview_window(&label)) {
-            logger::log("region drag ended outside the overlays; using the cursor");
-            self.drag_end(app, &window, 0.0, 0.0, true);
-        }
+        logger::log("region drag ended outside the overlays");
+        self.drag_end(app);
     }
 
-    /// The mouse was released, at CSS point (x, y) of the overlay that saw it.
+    /// The mouse was released: the region ends at the real cursor.
     ///
-    /// Once a drag leaves its monitor, WebView2 pins the point to that window's
-    /// edge (clientX reads 0 on a monitor at negative x), so a point on the
-    /// edge is replaced by the real cursor position.
-    pub fn drag_end(&self, app: &AppHandle, window: &WebviewWindow, x: f64, y: f64, edge: bool) {
+    /// The page's button-up point is not used: once a drag leaves its monitor
+    /// WebView2 reports it pinned or clamped (clientX reads 0 on a monitor at
+    /// negative x), and a drag that ends on another monitor may report none.
+    pub fn drag_end(&self, app: &AppHandle) {
         let Some((x1, y1)) = self.drag_start.lock().unwrap().take() else {
             return;
         };
-        let end = if edge {
-            cursor(app)
-        } else {
-            Some(to_physical(window, x, y))
-        };
-        let Some((x2, y2)) = end else {
+        let Some((x2, y2)) = cursor(app) else {
             return;
         };
         let region = Region::from_corners(x1, y1, x2, y2);
@@ -185,12 +205,22 @@ fn watch_release(app: AppHandle) {
     std::thread::spawn(move || {
         let overlays = app.state::<Overlays>();
         let started = Instant::now();
+        let mut shown: Option<(i32, i32)> = None;
         while started.elapsed() < Duration::from_secs(120) {
             std::thread::sleep(Duration::from_millis(15));
-            if !overlays.active.load(Ordering::SeqCst)
-                || overlays.drag_start.lock().unwrap().is_none()
-            {
+            if !overlays.active.load(Ordering::SeqCst) {
                 return;
+            }
+            let Some(start) = *overlays.drag_start.lock().unwrap() else {
+                return;
+            };
+            // Draw the rectangle on every monitor from the real cursor: the
+            // page's own pointer points go wrong once the drag leaves it.
+            if let Some(now) = cursor(&app)
+                && shown != Some(now)
+            {
+                shown = Some(now);
+                overlays.show_drag(&app, start, now);
             }
             let down = unsafe { GetAsyncKeyState(primary.0 as i32) } as u16 & 0x8000 != 0;
             if !down {
@@ -263,6 +293,15 @@ fn capture_and_translate(app: &AppHandle, region: Region, after_overlay: bool) {
                     region.y,
                     started.elapsed().as_millis()
                 ));
+                // Diagnostics: QT_CAPTURE_DUMP=<file.png> keeps the last capture.
+                if let Ok(path) = std::env::var("QT_CAPTURE_DUMP") {
+                    use base64::Engine as _;
+                    if let Ok(bytes) =
+                        base64::engine::general_purpose::STANDARD.decode(&image.base64)
+                    {
+                        let _ = std::fs::write(path, bytes);
+                    }
+                }
                 let handle = app.clone();
                 let _ = app.run_on_main_thread(move || {
                     engine::translate_image(&handle, image, Some(region))

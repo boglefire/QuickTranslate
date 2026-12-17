@@ -5,11 +5,19 @@
 
   type Point = { x: number; y: number };
 
+  type Rect = { left: number; top: number; width: number; height: number };
+
   let start = $state<Point | null>(null);
   let end = $state<Point | null>(null);
+  // Sent by the app from the real cursor, for every monitor; preferred over
+  // this page's own pointer points, which go wrong once the drag leaves it.
+  let dragging = $state(false);
+  let shared = $state<Rect | null>(null);
 
   const rect = $derived(
-    start && end
+    dragging
+      ? shared
+      : start && end
       ? {
           left: Math.min(start.x, end.x),
           top: Math.min(start.y, end.y),
@@ -22,6 +30,8 @@
   const cancel = () => {
     start = null;
     end = null;
+    dragging = false;
+    shared = null;
     invoke("overlay_cancel");
   };
 
@@ -44,15 +54,11 @@
     if (event.button !== 0) return;
     start = null;
     end = null;
-    // A drag that left this monitor reads as pinned to the window's edge;
-    // then the app uses the real cursor position instead.
-    const margin = 2;
-    const edge =
-      event.clientX < margin ||
-      event.clientY < margin ||
-      event.clientX > window.innerWidth - margin ||
-      event.clientY > window.innerHeight - margin;
-    invoke("overlay_up", { x: event.clientX, y: event.clientY, edge });
+    dragging = false;
+    shared = null;
+    // The app ends the region at the real cursor (this point can be wrong
+    // once the drag has left this monitor).
+    invoke("overlay_up");
   }
 
   function onKey(event: KeyboardEvent) {
@@ -60,9 +66,16 @@
   }
 
   onMount(() => {
-    getCurrentWebviewWindow().listen("qt://overlay-reset", () => {
+    const win = getCurrentWebviewWindow();
+    win.listen("qt://overlay-reset", () => {
       start = null;
       end = null;
+      dragging = false;
+      shared = null;
+    });
+    win.listen<Rect | null>("qt://overlay-drag", (event) => {
+      dragging = true;
+      shared = event.payload;
     });
   });
 </script>

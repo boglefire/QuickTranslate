@@ -310,15 +310,8 @@ fn overlay_down(window: WebviewWindow, overlays: tauri::State<Overlays>, x: f64,
 }
 
 #[tauri::command]
-fn overlay_up(
-    window: WebviewWindow,
-    app: AppHandle,
-    overlays: tauri::State<Overlays>,
-    x: f64,
-    y: f64,
-    edge: bool,
-) {
-    overlays.drag_end(&app, &window, x, y, edge);
+fn overlay_up(app: AppHandle, overlays: tauri::State<Overlays>) {
+    overlays.drag_end(&app);
 }
 
 #[tauri::command]
