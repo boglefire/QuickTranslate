@@ -657,8 +657,11 @@
     text-overflow: ellipsis;
   }
 
+  /* Above the panes: in a split view the last column's header (a drag area)
+     sits under these buttons and would otherwise swallow their clicks. */
   .controls {
     position: absolute;
+    z-index: 3;
     top: 8px;
     right: 8px;
     display: flex;

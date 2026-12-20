@@ -200,8 +200,9 @@ pub fn image_user_message(foreign: &str) -> String {
     format!(
         "Translate all the text in this image into natural, fluent Korean (Korean text into {foreign}). Translate \
          every line, including the first one and any question or request in it; keep names, timestamps, code and \
-         numbers. Begin with the translated first line itself: no preface, no remarks about the language or your \
-         approach."
+         numbers. Your answer must be in Korean unless the image's text is Korean: copying the original text \
+         unchanged is wrong, even when it starts with a name, a label or a chart legend. Begin with the \
+         translated first line itself: no preface, no remarks about the language or your approach."
     )
 }
 
@@ -561,12 +562,16 @@ async fn run_job(
                     sent.effort.clone(),
                     output.trim(),
                 );
-                store(
-                    &engine,
-                    cache_key(choice),
-                    shown_model,
-                    output.trim().to_string(),
-                );
+                // An image answer with no Hangul is usually the original copied back
+                // untranslated; keep it out of the cache so the next try asks again.
+                if worth_caching(input, output.trim()) {
+                    store(
+                        &engine,
+                        cache_key(choice),
+                        shown_model,
+                        output.trim().to_string(),
+                    );
+                }
                 logger::log(&format!(
                     "job={job} completed model={} first_ms={} total_ms={total} job_ms={} out_chars={}{}",
                     choice.model,
@@ -609,6 +614,15 @@ fn fail(app: &AppHandle, label: &str, job: u64, message: &str) {
         v.status = "error".into();
         v.error = Some(message.to_string());
     });
+}
+
+fn worth_caching(input: &Input, output: &str) -> bool {
+    match input {
+        Input::Text(_) => true,
+        Input::Image(_) => output
+            .chars()
+            .any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)),
+    }
 }
 
 fn cached(engine: &Engine, key: &str) -> Option<(String, String)> {
