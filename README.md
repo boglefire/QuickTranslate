@@ -4,17 +4,17 @@ Windows 트레이에 상주하면서, 복사한 글이나 화면의 한 영역�
 작은 창에 보여 주는 데스크톱 앱입니다. 외국어는 한국어로, 한국어는 영어(설정 가능)로
 옮깁니다.
 
-[![Latest release](https://img.shields.io/github/v/release/yoonch9009/QuickTranslate)](https://github.com/yoonch9009/QuickTranslate/releases/latest)
-[![Windows](https://img.shields.io/badge/platform-Windows-0078D4)](https://github.com/yoonch9009/QuickTranslate/releases/latest)
-[![License](https://img.shields.io/github/license/yoonch9009/QuickTranslate)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/boglefire/QuickTranslate)](https://github.com/boglefire/QuickTranslate/releases/latest)
+[![Windows](https://img.shields.io/badge/platform-Windows-0078D4)](https://github.com/boglefire/QuickTranslate/releases/latest)
+[![License](https://img.shields.io/github/license/boglefire/QuickTranslate)](LICENSE)
 
 > v2는 Rust(Tauri 2) + Svelte 5로 처음부터 다시 만든 버전입니다. v1(Python) 코드는
-> [`v1` 브랜치](https://github.com/yoonch9009/QuickTranslate/tree/v1)와
-> [`v1.10.0` 태그](https://github.com/yoonch9009/QuickTranslate/releases/tag/v1.10.0)에 남아 있습니다.
+> [`v1` 브랜치](https://github.com/boglefire/QuickTranslate/tree/v1)와
+> [`v1.10.0` 태그](https://github.com/boglefire/QuickTranslate/releases/tag/v1.10.0)에 남아 있습니다.
 
 ## 설치
 
-1. [최신 릴리스](https://github.com/yoonch9009/QuickTranslate/releases/latest)에서
+1. [최신 릴리스](https://github.com/boglefire/QuickTranslate/releases/latest)에서
    `QuickTranslate2.exe`를 받습니다(Windows 64비트, 설치 프로그램 없음).
 2. 원하는 폴더(예: `C:\Tools\QuickTranslate2\`)에 두고 실행합니다.
 3. 트레이 아이콘을 더블클릭해 설정을 열고 API 키와 모델을 정합니다.
