@@ -209,7 +209,7 @@ QuickTranslate를 Rust로 처음부터 다시 만든다. 지금 쓰는 Python/Qt
 - **원클릭 업데이트**
   - GitHub 정식 릴리스를 받아 크기와 SHA-256을 확인한 뒤 EXE를 교체하고 다시 실행한다.
   - 이전 EXE는 `.previous`로 보관한다.
-  - 저장소는 `yoonch9009/QuickTranslate`이고 버전은 2.0.0부터 쓴다.
+  - 저장소는 `boglefire/QuickTranslate`(옛 이름 yoonch9009)이고 버전은 2.0.0부터 쓴다.
 - **설치 위치**: 지금처럼 `C:\Tools\QuickTranslate.exe` 단일 실행 파일로 둔다. WebView2는 Windows 11에 기본으로 들어 있다.
 - **교체 시점**: 새 버전이 v1.10의 기능을 모두 갖추고 사용자가 확인하기 전까지 v1.10 설치본은 그대로 둔다. 두 PC 모두 같은 버전으로 맞춘다.
 

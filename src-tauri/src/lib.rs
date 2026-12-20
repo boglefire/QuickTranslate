@@ -9,6 +9,7 @@ mod engine;
 mod eval;
 mod history;
 mod hotkey;
+mod identity;
 mod lang;
 mod logger;
 mod models;
@@ -527,6 +528,7 @@ pub fn run() {
     // Lives as long as the app.
     std::mem::forget(runtime);
     updater::wait_for_previous();
+    identity::migrate();
     let settings = settings::load();
     openrouter::set_routing(&settings.routing);
     let run_at_login = settings.run_at_login;
