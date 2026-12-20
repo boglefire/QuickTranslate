@@ -146,7 +146,7 @@ pub fn openrouter_call(
         .bearer_auth(key)
         .header(
             "HTTP-Referer",
-            "https://github.com/yoonch9009/QuickTranslate",
+            "https://github.com/boglefire/QuickTranslate",
         )
         .header("X-Title", "QuickTranslate")
         .json(&openrouter_body(

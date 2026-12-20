@@ -1,4 +1,8 @@
-//! One-click update from the GitHub releases of yoonch9009/QuickTranslate.
+//! One-click update from the GitHub releases of the QuickTranslate repository.
+//!
+//! The repository is addressed by its numeric id, not by owner name, so an
+//! account rename (yoonch9009 -> boglefire on 2026-12-20 broke 2.0.5 and
+//! older) cannot break or redirect the update check.
 //!
 //! Only `v2.*` releases carrying `QuickTranslate2.exe` count (v1 releases and
 //! the v1 updater are left alone). The download must match the size and the
@@ -16,9 +20,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
-const RELEASES: &str =
-    "https://api.github.com/repos/yoonch9009/QuickTranslate/releases?per_page=30";
-const DOWNLOAD_ROOT: &str = "https://github.com/yoonch9009/QuickTranslate/releases/download/";
+const RELEASES: &str = "https://api.github.com/repositories/1208342286/releases?per_page=30";
+const REPO: &str = "QuickTranslate";
 const ASSET: &str = "QuickTranslate2.exe";
 const MAX_SIZE: u64 = 200 * 1024 * 1024;
 
@@ -71,7 +74,7 @@ fn pick(list: &[Value], current: &str) -> Option<Release> {
                 return None;
             }
             let url = asset.get("browser_download_url")?.as_str()?;
-            if url != format!("{DOWNLOAD_ROOT}{tag}/{ASSET}") {
+            if !is_release_download(url, tag) {
                 return None;
             }
             let size = asset
@@ -94,6 +97,23 @@ fn pick(list: &[Value], current: &str) -> Option<Release> {
         })
         .max_by_key(|(version, _)| *version)
         .map(|(_, release)| release)
+}
+
+/// `https://github.com/<owner>/QuickTranslate/releases/download/<tag>/QuickTranslate2.exe`
+/// for any valid owner name: the list comes from the repository id, and the
+/// download is still checked against its size and SHA-256.
+fn is_release_download(url: &str, tag: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let Some((owner, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let owner_ok = !owner.is_empty()
+        && owner.len() <= 39
+        && !owner.starts_with('-')
+        && owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    owner_ok && path == format!("{REPO}/releases/download/{tag}/{ASSET}")
 }
 
 pub async fn check(client: &reqwest::Client) -> Result<Option<Release>, String> {
@@ -222,12 +242,18 @@ mod tests {
     use serde_json::json;
 
     fn release(tag: &str, prerelease: bool, digest: &str) -> Value {
+        release_from(tag, prerelease, digest, "boglefire")
+    }
+
+    fn release_from(tag: &str, prerelease: bool, digest: &str, owner: &str) -> Value {
         json!({
             "tag_name": tag, "draft": false, "prerelease": prerelease,
             "assets": [{
                 "name": ASSET, "state": "uploaded", "size": 1000,
                 "digest": digest,
-                "browser_download_url": format!("{DOWNLOAD_ROOT}{tag}/{ASSET}"),
+                "browser_download_url": format!(
+                    "https://github.com/{owner}/{REPO}/releases/download/{tag}/{ASSET}"
+                ),
             }],
         })
     }
@@ -244,5 +270,53 @@ mod tests {
         ];
         assert_eq!(pick(&list, "2.0.0").unwrap().version, "2.0.2");
         assert!(pick(&list, "2.0.2").is_none());
+    }
+
+    #[test]
+    fn accepts_any_owner_name_after_a_rename() {
+        let good = format!("sha256:{}", "a".repeat(64));
+        for owner in ["yoonch9009", "boglefire", "b0g1e"] {
+            let list = vec![release_from("v2.0.6", false, &good, owner)];
+            assert_eq!(pick(&list, "2.0.5").unwrap().version, "2.0.6", "{owner}");
+        }
+    }
+
+    #[test]
+    fn rejects_downloads_outside_the_release_path() {
+        let tag = "v2.0.6";
+        for url in [
+            "https://evil.example/boglefire/QuickTranslate/releases/download/v2.0.6/QuickTranslate2.exe",
+            "http://github.com/boglefire/QuickTranslate/releases/download/v2.0.6/QuickTranslate2.exe",
+            "https://github.com/boglefire/Other/releases/download/v2.0.6/QuickTranslate2.exe",
+            "https://github.com/boglefire/QuickTranslate/releases/download/v2.0.7/QuickTranslate2.exe",
+            "https://github.com/boglefire/QuickTranslate/releases/download/v2.0.6/other.exe",
+            "https://github.com/a/b/QuickTranslate/releases/download/v2.0.6/QuickTranslate2.exe",
+            "https://github.com/-bad/QuickTranslate/releases/download/v2.0.6/QuickTranslate2.exe",
+            "https://github.com//QuickTranslate/releases/download/v2.0.6/QuickTranslate2.exe",
+        ] {
+            assert!(!is_release_download(url, tag), "{url}");
+        }
+        assert!(is_release_download(
+            "https://github.com/boglefire/QuickTranslate/releases/download/v2.0.6/QuickTranslate2.exe",
+            tag
+        ));
+    }
+
+    /// Real GitHub: the id-based feed lists the published releases.
+    #[tokio::test]
+    #[ignore]
+    async fn live_release_feed() {
+        let list: Vec<Value> = reqwest::Client::new()
+            .get(RELEASES)
+            .header("User-Agent", "QuickTranslate")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let found = pick(&list, "2.0.0").expect("a newer v2 release");
+        assert!(found.url.contains("/QuickTranslate/releases/download/"));
+        println!("newest = {} {}", found.version, found.url);
     }
 }
