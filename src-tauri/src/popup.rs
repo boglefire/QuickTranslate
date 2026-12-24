@@ -196,6 +196,7 @@ impl Popups {
         // measures the reset window rather than the previous translation's size.
         // A reused window stays where the user left it, unless the new text or
         // region is on another monitor: then it follows to that monitor.
+        let mut target = None;
         if let Some(window) = app.get_webview_window(&label)
             && (!was_visible || !same_monitor(&window, anchor))
         {
@@ -203,14 +204,14 @@ impl Popups {
                 width: settings.popup_width,
                 max_height: settings.popup_max_height,
             };
-            match anchor {
+            target = match anchor {
                 Some(region) => place_near_region(&window, region, size),
                 None => place_near_cursor(&window, size),
-            }
+            };
         }
         self.emit(app, &label);
         if let Some(window) = app.get_webview_window(&label) {
-            crate::win::show_no_activate(&window);
+            crate::win::show_no_activate(&window, target);
         }
         crate::logger::log(&format!("job={job} popup shown ({label})"));
         crate::hotkey::watch_mouse(true);
@@ -424,13 +425,16 @@ fn same_monitor(window: &tauri::WebviewWindow, anchor: Option<Region>) -> bool {
 
 /// Put a region translation beside the region: below it, else to its right,
 /// else to its left, so the popup does not cover the text it translates.
-fn place_near_region(window: &tauri::WebviewWindow, region: Region, size: Size) {
+fn place_near_region(
+    window: &tauri::WebviewWindow,
+    region: Region,
+    size: Size,
+) -> Option<(i32, i32)> {
     let _ = window.set_size(tauri::LogicalSize::new(size.width, INITIAL_HEIGHT));
     let center_x = region.x + region.width / 2;
     let center_y = region.y + region.height / 2;
     let Ok(Some(monitor)) = window.monitor_from_point(center_x as f64, center_y as f64) else {
-        place_near_cursor(window, size);
-        return;
+        return place_near_cursor(window, size);
     };
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
@@ -452,17 +456,16 @@ fn place_near_region(window: &tauri::WebviewWindow, region: Region, size: Size) 
     } else {
         (clamp_x(region.x), clamp_y(below))
     };
-    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    Some((x, y))
 }
 
-fn place_near_cursor(window: &tauri::WebviewWindow, size: Size) {
+fn place_near_cursor(window: &tauri::WebviewWindow, size: Size) -> Option<(i32, i32)> {
     let _ = window.set_size(tauri::LogicalSize::new(size.width, INITIAL_HEIGHT));
-    let Ok(cursor) = window.cursor_position() else {
-        return;
-    };
-    let Ok(Some(monitor)) = window.monitor_from_point(cursor.x, cursor.y) else {
-        return;
-    };
+    let cursor = window.cursor_position().ok()?;
+    let monitor = window
+        .monitor_from_point(cursor.x, cursor.y)
+        .ok()
+        .flatten()?;
     let scale = monitor.scale_factor();
     let area = monitor.work_area();
     // Keep the window inside the work area even when set wider than it.
@@ -479,7 +482,7 @@ fn place_near_cursor(window: &tauri::WebviewWindow, size: Size) {
     if y + height > bottom {
         y = (bottom - height).max(top);
     }
-    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    Some((x, y))
 }
 
 pub fn theme_setting(app: &AppHandle) -> String {

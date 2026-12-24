@@ -14,28 +14,76 @@ fn hwnd(window: &WebviewWindow) -> Option<HWND> {
     window.hwnd().ok().map(|h| HWND(h.0))
 }
 
-/// Show on top without taking focus.
+/// Show on top without taking focus, at `target` (physical pixels) if given.
+///
+/// The first show after the monitors slept can put a hidden window back on the
+/// monitor it was on before, at the same spot, whatever position it was given
+/// while hidden. So the position is set again once the window is visible, and
+/// checked a moment later.
 #[cfg(windows)]
-pub fn show_no_activate(window: &WebviewWindow) {
+pub fn show_no_activate(window: &WebviewWindow, target: Option<(i32, i32)>) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
-        ShowWindow,
+        HWND_TOPMOST, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetWindowPos, ShowWindow,
     };
     let Some(hwnd) = hwnd(window) else {
         let _ = window.show();
         return;
     };
+    let (x, y) = target.unwrap_or_default();
+    let keep = if target.is_some() {
+        SWP_NOSIZE | SWP_NOACTIVATE
+    } else {
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+    };
     unsafe {
+        let _ = SetWindowPos(hwnd, None, x, y, 0, 0, keep | SWP_NOZORDER);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOPMOST),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, 0, 0, keep);
+    }
+    if let Some(target) = target {
+        let raw = hwnd.0 as isize;
+        std::thread::spawn(move || {
+            for wait_ms in [60, 240] {
+                std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+                return_to_monitor(raw, target);
+            }
+        });
+    }
+}
+
+/// Move a just shown window back to `target` if it is on another monitor and
+/// the user is not dragging it there.
+#[cfg(windows)]
+fn return_to_monitor(raw: isize, (x, y): (i32, i32)) {
+    use windows::Win32::Foundation::{POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromRect,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsWindowVisible, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+    };
+    let hwnd = HWND(raw as *mut core::ffi::c_void);
+    unsafe {
+        let mut rect = RECT::default();
+        if !IsWindowVisible(hwnd).as_bool()
+            || GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0
+            || GetWindowRect(hwnd, &mut rect).is_err()
+        {
+            return;
+        }
+        let here = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+        // One pixel in: the corner itself may touch the next monitor.
+        let point = POINT { x: x + 1, y: y + 1 };
+        if here != MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) {
+            crate::logger::log(&format!(
+                "popup was at {},{} instead of {x},{y}; moved back",
+                rect.left, rect.top
+            ));
+            let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(hwnd, None, x, y, 0, 0, flags);
+        }
     }
 }
 
@@ -160,7 +208,7 @@ pub fn exclude_from_capture(window: &WebviewWindow, exclude: bool) {
 }
 
 #[cfg(not(windows))]
-pub fn show_no_activate(window: &WebviewWindow) {
+pub fn show_no_activate(window: &WebviewWindow, _target: Option<(i32, i32)>) {
     let _ = window.show();
 }
 
@@ -304,3 +352,64 @@ pub fn raise(window: &WebviewWindow) {
 
 #[cfg(not(windows))]
 pub fn raise(_window: &WebviewWindow) {}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetWindowRect, SW_SHOWNOACTIVATE, ShowWindow,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+    use windows::core::{BOOL, w};
+
+    unsafe extern "system" fn add(_: HMONITOR, _: HDC, r: *mut RECT, out: LPARAM) -> BOOL {
+        unsafe { (*(out.0 as *mut Vec<RECT>)).push(*r) };
+        BOOL::from(true)
+    }
+
+    /// Windows put the shown popup on the other monitor: it goes back. One that
+    /// is on the right monitor stays, even if it is not exactly at the target.
+    #[test]
+    fn a_popup_on_the_wrong_monitor_goes_back() {
+        let mut screens: Vec<RECT> = Vec::new();
+        unsafe {
+            let out = LPARAM(&mut screens as *mut _ as isize);
+            let _ = EnumDisplayMonitors(None, None, Some(add), out);
+        }
+        if screens.len() < 2 {
+            return;
+        }
+        for (want, got) in [(0, 1), (1, 0)] {
+            let target = (screens[want].left + 200, screens[want].top + 200);
+            let at = |x: i32, y: i32| unsafe {
+                let style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                let hwnd = CreateWindowExW(
+                    style,
+                    w!("STATIC"),
+                    None,
+                    WS_POPUP,
+                    x,
+                    y,
+                    80,
+                    40,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                return_to_monitor(hwnd.0 as isize, target);
+                let mut r = RECT::default();
+                GetWindowRect(hwnd, &mut r).unwrap();
+                let _ = DestroyWindow(hwnd);
+                (r.left, r.top)
+            };
+            assert_eq!(at(screens[got].left + 200, screens[got].top + 200), target);
+            let near = (target.0 + 30, target.1 + 30);
+            assert_eq!(at(near.0, near.1), near);
+        }
+    }
+}

@@ -1,6 +1,6 @@
 [package]
 name = "quicktranslate"
-version = "2.0.8"
+version = "2.0.9"
 description = "QuickTranslate"
 authors = ["Bogle"]
 edition = "2024"

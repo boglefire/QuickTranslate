@@ -248,7 +248,7 @@ impl Overlays {
             // revealed only once every monitor's is painted, so nothing stale
             // or half-drawn ever flashes.
             crate::win::set_cloaked(&window, true);
-            crate::win::show_no_activate(&window);
+            crate::win::show_no_activate(&window, Some((rect.x, rect.y)));
             self.painting.lock().unwrap().insert(label.clone());
             // The raw pixels go to the page through shared memory (no
             // encoding or decoding); JPEG strips are the fallback.
