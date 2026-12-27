@@ -2,9 +2,10 @@
 //!
 //! Much faster than a GDI BitBlt of a 4K screen: the desktop image is copied
 //! on the GPU and read back once. One long-lived thread owns the Direct3D
-//! objects; the duplication stays open between selections, so a capture is
-//! only a frame copy. When nothing changed since the last capture the kept
-//! copy is reused. Any failure falls back to GDI (`capture::grab`).
+//! devices, which are made ahead of the first use. The duplication itself is
+//! open only while a capture runs: an open one makes the desktop compositor
+//! (dwm) process every screen update for it, even when nobody reads them.
+//! Any failure falls back to GDI (`capture::grab`).
 
 use crate::capture::{Region, Rgba};
 use std::sync::mpsc::{Sender, channel};
@@ -17,10 +18,11 @@ struct Request {
 
 static WORKER: OnceLock<Mutex<Sender<Request>>> = OnceLock::new();
 
-/// How long the desktop copies are kept after a capture.
+/// How long after a capture the devices are made afresh (see `worker`).
 const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Start the capture thread and open the duplications ahead of the first use.
+/// Start the capture thread and make the devices ahead of the first use. No
+/// duplication is opened.
 pub fn warm_up() {
     let _ = worker();
 }
@@ -59,9 +61,9 @@ fn worker() -> &'static Mutex<Sender<Request>> {
                         let _ = request.reply.send(images);
                         used = true;
                     }
-                    // Idle: give back the kept desktop copies (~33 MB a
-                    // monitor, which the driver keeps even once released) by
-                    // opening the duplications afresh, without copies.
+                    // Idle: give back the desktop copies (~33 MB a monitor,
+                    // which the driver keeps even once released) by making the
+                    // devices afresh.
                     Err(RecvTimeoutError::Timeout) if used => {
                         drop(std::mem::replace(&mut outputs, imp::Outputs::empty()));
                         outputs = imp::Outputs::open();
@@ -91,8 +93,8 @@ mod imp {
         DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED,
     };
     use windows::Win32::Graphics::Dxgi::{
-        CreateDXGIFactory1, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter,
-        IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
+        CreateDXGIFactory1, DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter, IDXGIFactory1, IDXGIOutput1,
+        IDXGIOutputDuplication, IDXGIResource,
     };
     use windows::core::Interface;
 
@@ -100,10 +102,7 @@ mod imp {
         rect: Region,
         context: ID3D11DeviceContext,
         device: ID3D11Device,
-        duplication: IDXGIOutputDuplication,
-        /// The last desktop image, in a CPU-readable texture reused for every
-        /// capture: still the screen while no new frame came.
-        cache: Option<ID3D11Texture2D>,
+        output: IDXGIOutput1,
     }
 
     pub struct Outputs {
@@ -120,12 +119,12 @@ mod imp {
             let list = match open_all() {
                 Ok(list) => list,
                 Err(err) => {
-                    logger::log(&format!("screen duplication unavailable: {err}"));
+                    logger::log(&format!("screen capture devices unavailable: {err}"));
                     Vec::new()
                 }
             };
             logger::log(&format!(
-                "screen duplication opened for {} monitors in {}ms",
+                "screen capture ready for {} monitors in {}ms",
                 list.len(),
                 started.elapsed().as_millis()
             ));
@@ -134,7 +133,7 @@ mod imp {
 
         pub fn grab(&mut self, rect: Region) -> Option<Arc<Rgba>> {
             for attempt in 0..2 {
-                if let Some(output) = self.list.iter_mut().find(|o| o.rect == rect) {
+                if let Some(output) = self.list.iter().find(|o| o.rect == rect) {
                     match output.frame() {
                         Ok(image) => return Some(image),
                         Err(err) => {
@@ -142,8 +141,8 @@ mod imp {
                         }
                     }
                 }
-                // Monitors changed, or the duplication was lost (display mode
-                // change, secure desktop): open again once.
+                // Monitors changed, or the device was lost (display mode
+                // change, secure desktop): make them again once.
                 if attempt == 0 {
                     *self = Self::open();
                 }
@@ -195,9 +194,6 @@ mod imp {
                     }
                     let r = desc.DesktopCoordinates;
                     let output1: IDXGIOutput1 = output.cast()?;
-                    let Ok(duplication) = output1.DuplicateOutput(&device) else {
-                        continue;
-                    };
                     list.push(Output {
                         rect: Region {
                             x: r.left,
@@ -207,8 +203,7 @@ mod imp {
                         },
                         context: context.clone(),
                         device: device.clone(),
-                        duplication,
-                        cache: None,
+                        output: output1,
                     });
                 }
             }
@@ -217,31 +212,51 @@ mod imp {
     }
 
     impl Output {
-        fn frame(&mut self) -> Result<Arc<Rgba>, String> {
+        /// Open a duplication, take the current desktop image, close it again.
+        fn frame(&self) -> Result<Arc<Rgba>, String> {
+            let e = |err: windows::core::Error| err.to_string();
             unsafe {
-                let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-                let mut resource: Option<IDXGIResource> = None;
-                // No wait when a picture is kept: no new frame means the
-                // screen is unchanged. The first frame always comes at once.
-                let wait = if self.cache.is_some() { 0 } else { 200 };
-                match self
-                    .duplication
-                    .AcquireNextFrame(wait, &mut info, &mut resource)
-                {
-                    Ok(()) => {
-                        let kept = self.keep(resource);
-                        let _ = self.duplication.ReleaseFrame();
-                        kept?;
-                    }
-                    Err(err) if err.code() == DXGI_ERROR_WAIT_TIMEOUT && self.cache.is_some() => {}
-                    Err(err) => return Err(err.to_string()),
-                }
-                Ok(Arc::new(self.read()?))
+                let started = std::time::Instant::now();
+                let duplication = self.output.DuplicateOutput(&self.device).map_err(e)?;
+                let opened = started.elapsed().as_millis();
+                let staging = self.first_image(&duplication);
+                drop(duplication);
+                let staging = staging?;
+                let closed = started.elapsed().as_millis();
+                let image = self.read(&staging)?;
+                logger::log(&format!(
+                    "screen duplication open {opened}ms, closed at {closed}ms, read by {}ms",
+                    started.elapsed().as_millis()
+                ));
+                Ok(Arc::new(image))
             }
         }
 
-        /// Copy the new desktop image into the readable cache texture.
-        unsafe fn keep(&mut self, resource: Option<IDXGIResource>) -> Result<(), String> {
+        /// The first frame that carries a desktop image. A frame may bring
+        /// only the pointer (no present time): its picture can be empty.
+        unsafe fn first_image(
+            &self,
+            duplication: &IDXGIOutputDuplication,
+        ) -> Result<ID3D11Texture2D, String> {
+            for _ in 0..5 {
+                let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+                let mut resource: Option<IDXGIResource> = None;
+                unsafe {
+                    duplication
+                        .AcquireNextFrame(100, &mut info, &mut resource)
+                        .map_err(|err| err.to_string())?;
+                    let kept = (info.LastPresentTime != 0).then(|| self.keep(resource));
+                    let _ = duplication.ReleaseFrame();
+                    if let Some(kept) = kept {
+                        return kept;
+                    }
+                }
+            }
+            Err("no desktop image".into())
+        }
+
+        /// Copy the desktop image into a CPU-readable texture.
+        unsafe fn keep(&self, resource: Option<IDXGIResource>) -> Result<ID3D11Texture2D, String> {
             let e = |err: windows::core::Error| err.to_string();
             unsafe {
                 let texture: ID3D11Texture2D =
@@ -251,46 +266,39 @@ mod imp {
                 if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
                     return Err(format!("desktop format {:?}", desc.Format));
                 }
-                let fits = self.cache.as_ref().is_some_and(|c| {
-                    let mut d = D3D11_TEXTURE2D_DESC::default();
-                    c.GetDesc(&mut d);
-                    d.Width == desc.Width && d.Height == desc.Height
-                });
-                if !fits {
-                    let cache_desc = D3D11_TEXTURE2D_DESC {
-                        Width: desc.Width,
-                        Height: desc.Height,
-                        MipLevels: 1,
-                        ArraySize: 1,
-                        Format: desc.Format,
-                        SampleDesc: desc.SampleDesc,
-                        Usage: D3D11_USAGE_STAGING,
-                        BindFlags: 0,
-                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                        MiscFlags: 0,
-                    };
-                    let mut cache = None;
-                    self.device
-                        .CreateTexture2D(&cache_desc, None, Some(&mut cache))
-                        .map_err(e)?;
-                    self.cache = cache;
-                }
-                let cache = self.cache.as_ref().ok_or("no cache texture")?;
-                self.context.CopyResource(cache, &texture);
-                Ok(())
+                let staging_desc = D3D11_TEXTURE2D_DESC {
+                    Width: desc.Width,
+                    Height: desc.Height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: desc.Format,
+                    SampleDesc: desc.SampleDesc,
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                };
+                let mut staging = None;
+                self.device
+                    .CreateTexture2D(&staging_desc, None, Some(&mut staging))
+                    .map_err(e)?;
+                let staging = staging.ok_or("no staging texture")?;
+                self.context.CopyResource(&staging, &texture);
+                // Submitted now: the duplication closes before the read.
+                self.context.Flush();
+                Ok(staging)
             }
         }
 
-        /// Read the cached desktop image back as RGBA.
-        unsafe fn read(&mut self) -> Result<Rgba, String> {
+        /// Read the copied desktop image back as RGBA.
+        unsafe fn read(&self, staging: &ID3D11Texture2D) -> Result<Rgba, String> {
             let e = |err: windows::core::Error| err.to_string();
             unsafe {
-                let staging = self.cache.clone().ok_or("no desktop image yet")?;
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
                 staging.GetDesc(&mut desc);
                 let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
                 self.context
-                    .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                     .map_err(e)?;
                 let (w, h) = (desc.Width as usize, desc.Height as usize);
                 let pitch = mapped.RowPitch as usize;
@@ -317,7 +325,7 @@ mod imp {
                         });
                     }
                 });
-                self.context.Unmap(&staging, 0);
+                self.context.Unmap(staging, 0);
                 Ok(Rgba {
                     width: w as u32,
                     height: h as u32,
@@ -345,6 +353,70 @@ mod imp {
 
         pub fn grab(&mut self, _rect: Region) -> Option<Arc<Rgba>> {
             None
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    use windows::core::BOOL;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetProcessDpiAwarenessContext(context: isize) -> isize;
+    }
+
+    unsafe extern "system" fn add(_: HMONITOR, _: HDC, r: *mut RECT, out: LPARAM) -> BOOL {
+        unsafe { (*(out.0 as *mut Vec<RECT>)).push(*r) };
+        BOOL::from(true)
+    }
+
+    /// Times real captures and compares each with GDI's picture of the same
+    /// monitor. Needs a desktop: run by hand with --ignored --nocapture.
+    #[test]
+    #[ignore]
+    fn captures_match_gdi() {
+        let mut screens: Vec<RECT> = Vec::new();
+        unsafe {
+            SetProcessDpiAwarenessContext(-4); // per monitor, v2
+            let out = LPARAM(&mut screens as *mut _ as isize);
+            let _ = EnumDisplayMonitors(None, None, Some(add), out);
+        }
+        let rects: Vec<Region> = screens
+            .iter()
+            .map(|r| Region {
+                x: r.left,
+                y: r.top,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+            })
+            .collect();
+        warm_up();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        for round in 0..6 {
+            let started = std::time::Instant::now();
+            let images = grab_monitors(&rects);
+            let ms = started.elapsed().as_millis();
+            for (rect, image) in rects.iter().zip(images) {
+                let image = image.expect("duplication failed");
+                let gdi = crate::capture::grab(*rect).unwrap();
+                assert_eq!((image.width, image.height), (gdi.width, gdi.height));
+                let pairs = image.pixels.chunks_exact(4).zip(gdi.pixels.chunks_exact(4));
+                let total = image.pixels.len() / 4;
+                let same = pairs
+                    .filter(|(a, b)| (0..3).all(|i| a[i].abs_diff(b[i]) <= 8))
+                    .count();
+                println!(
+                    "round {round}: {ms}ms, monitor at {} same {:.1}%",
+                    rect.x,
+                    100.0 * same as f64 / total as f64
+                );
+                assert!(same * 10 > total * 7, "picture differs from GDI");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
         }
     }
 }
