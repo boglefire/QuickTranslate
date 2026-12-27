@@ -53,11 +53,7 @@ fn worker() -> &'static Mutex<Sender<Request>> {
             loop {
                 match requests.recv_timeout(IDLE) {
                     Ok(request) => {
-                        let images = request
-                            .rects
-                            .iter()
-                            .map(|rect| outputs.grab(*rect))
-                            .collect();
+                        let images = outputs.grab(&request.rects);
                         let _ = request.reply.send(images);
                         used = true;
                     }
@@ -131,24 +127,56 @@ mod imp {
             Self { list }
         }
 
-        pub fn grab(&mut self, rect: Region) -> Option<Arc<Rgba>> {
-            for attempt in 0..2 {
-                if let Some(output) = self.list.iter().find(|o| o.rect == rect) {
-                    match output.frame() {
-                        Ok(image) => return Some(image),
-                        Err(err) => {
-                            logger::log(&format!("screen duplication failed: {err}"));
-                        }
-                    }
-                }
-                // Monitors changed, or the device was lost (display mode
-                // change, secure desktop): make them again once.
-                if attempt == 0 {
-                    *self = Self::open();
-                }
+        pub fn grab(&mut self, rects: &[Region]) -> Vec<Option<Arc<Rgba>>> {
+            let images = self.grab_once(rects);
+            if images.iter().all(Option::is_some) {
+                return images;
             }
-            None
+            // Monitors changed, or the device was lost (display mode change,
+            // secure desktop): make them again once.
+            *self = Self::open();
+            self.grab_once(rects)
         }
+
+        /// All duplications open together, so the wait for the compositor's
+        /// next frame is shared; closed before the slower read-back.
+        fn grab_once(&self, rects: &[Region]) -> Vec<Option<Arc<Rgba>>> {
+            let started = std::time::Instant::now();
+            let opened: Vec<_> = rects
+                .iter()
+                .map(|rect| {
+                    let output = self.list.iter().find(|o| o.rect == *rect)?;
+                    logged(output.duplicate()).map(|duplication| (output, duplication))
+                })
+                .collect();
+            let copies: Vec<_> = opened
+                .iter()
+                .map(|entry| {
+                    let (output, duplication) = entry.as_ref()?;
+                    logged(unsafe { output.first_image(duplication) }).map(|c| (*output, c))
+                })
+                .collect();
+            drop(opened);
+            let closed = started.elapsed().as_millis();
+            let images = copies
+                .into_iter()
+                .map(|copy| {
+                    let (output, staging) = copy?;
+                    logged(unsafe { output.read(&staging) }).map(Arc::new)
+                })
+                .collect();
+            logger::log(&format!(
+                "screen duplication closed after {closed}ms, read by {}ms",
+                started.elapsed().as_millis()
+            ));
+            images
+        }
+    }
+
+    fn logged<T>(result: Result<T, String>) -> Option<T> {
+        result
+            .map_err(|err| logger::log(&format!("screen duplication failed: {err}")))
+            .ok()
     }
 
     fn open_all() -> windows::core::Result<Vec<Output>> {
@@ -212,24 +240,8 @@ mod imp {
     }
 
     impl Output {
-        /// Open a duplication, take the current desktop image, close it again.
-        fn frame(&self) -> Result<Arc<Rgba>, String> {
-            let e = |err: windows::core::Error| err.to_string();
-            unsafe {
-                let started = std::time::Instant::now();
-                let duplication = self.output.DuplicateOutput(&self.device).map_err(e)?;
-                let opened = started.elapsed().as_millis();
-                let staging = self.first_image(&duplication);
-                drop(duplication);
-                let staging = staging?;
-                let closed = started.elapsed().as_millis();
-                let image = self.read(&staging)?;
-                logger::log(&format!(
-                    "screen duplication open {opened}ms, closed at {closed}ms, read by {}ms",
-                    started.elapsed().as_millis()
-                ));
-                Ok(Arc::new(image))
-            }
+        fn duplicate(&self) -> Result<IDXGIOutputDuplication, String> {
+            unsafe { self.output.DuplicateOutput(&self.device) }.map_err(|err| err.to_string())
         }
 
         /// The first frame that carries a desktop image. A frame may bring
@@ -351,8 +363,8 @@ mod imp {
             Self
         }
 
-        pub fn grab(&mut self, _rect: Region) -> Option<Arc<Rgba>> {
-            None
+        pub fn grab(&mut self, rects: &[Region]) -> Vec<Option<Arc<Rgba>>> {
+            vec![None; rects.len()]
         }
     }
 }
